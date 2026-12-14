@@ -29,7 +29,7 @@ venv/
 *.dump
 *.backup
 
-# 后续前端开发依赖及构建产物
+# 前端开发依赖及构建产物
 node_modules/
 dist/
 
