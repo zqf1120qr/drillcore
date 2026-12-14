@@ -1,0 +1,40 @@
+
+# 高光谱解译数据
+/解译后数据/
+
+# 数据库连接配置及密钥
+.env
+.env.*
+!.env.example
+
+# Python缓存
+__pycache__/
+*.pyc
+*.pyo
+
+# Python虚拟环境
+.venv/
+venv/
+
+# IDE本地配置
+.vscode/
+.idea/
+
+# 临时文件及日志
+*.log
+*.tmp
+.pytest_cache/
+
+# 数据库备份文件
+*.dump
+*.backup
+
+# 后续前端开发依赖及构建产物
+node_modules/
+dist/
+
+# 操作系统缓存
+Thumbs.db
+.DS_Store
+
+运行.txt
