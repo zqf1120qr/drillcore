@@ -2,6 +2,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
+from pydantic import Field
 
 from app.data_management.api import Database
 from app.data_management.repository import get_borehole
@@ -17,6 +18,11 @@ class OverviewFilters(AnalysisFilters):
     source_scope: str | None = None
     sort: Literal["borehole_name", "borehole_code", "source_scope", "analysis_count", "first_depth", "match_count"] = "borehole_name"
     order: Literal["asc", "desc"] = "asc"
+
+
+class BoreholeAnalysisFilters(AnalysisFilters):
+    # 定位参数与其他筛选条件由同一个查询模型绑定。
+    locate_id: int | None = Field(default=None, gt=0)
 
 
 def validate_filters(filters):
@@ -39,13 +45,12 @@ def boreholes(filters: Annotated[OverviewFilters, Query()], session: Database):
 
 @router.get("/boreholes/{borehole_id}/analyses")
 def analyses(
-    borehole_id: int, filters: Annotated[AnalysisFilters, Query()], session: Database,
-    locate_id: Annotated[int | None, Query(gt=0)] = None,
+    borehole_id: int, filters: Annotated[BoreholeAnalysisFilters, Query()], session: Database,
 ):
     validate_filters(filters)
     if get_borehole(session, borehole_id) is None:
         raise HTTPException(404, "钻孔不存在")
-    return repository.borehole_analyses(session, borehole_id, filters, locate_id)
+    return repository.borehole_analyses(session, borehole_id, filters, filters.locate_id)
 
 
 def file_result(function, *args):

@@ -75,10 +75,11 @@ def overview(session: Session, filters):
 
 def borehole_analyses(session: Session, borehole_id: int, filters, locate_id):
     # 只有明确指定目标矿物时，子表才返回该矿物的名称及占比。
+    # 按解译所属钻孔关联，确保孔号筛选只检查当前钻孔。
     query = select(
         Analysis.analysis_id, Analysis.box_code, Analysis.depth_from, Analysis.depth_to,
         Analysis.analysis_version,
-    ).where(Analysis.borehole_id == borehole_id)
+    ).join(Borehole, Analysis.borehole_id == Borehole.borehole_id).where(Analysis.borehole_id == borehole_id)
     matched = filter_analyses(query, filters)
     total = session.scalar(select(func.count()).select_from(matched.subquery()))
     order = (Analysis.depth_from, Analysis.depth_to, Analysis.analysis_id)
