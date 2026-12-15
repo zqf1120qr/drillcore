@@ -1,4 +1,3 @@
-
 import os
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, text, URL
@@ -13,7 +12,8 @@ database_url = URL.create(
     password=os.getenv("DB_PASSWORD"),
     host=os.getenv("DB_HOST"),
     port=int(os.getenv("DB_PORT", "5432")),
-    database=os.getenv("DB_NAME")
+    database=os.getenv("DB_NAME"),
+    query={"client_encoding": "utf8"},
 )
 
 # 创建数据库引擎

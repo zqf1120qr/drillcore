@@ -18,6 +18,9 @@ def database_url() -> URL:
         host=os.getenv("DB_HOST", "localhost"),
         port=int(os.getenv("DB_PORT", "5432")),
         database=os.environ["DB_NAME"],
+        # 显式指定 UTF8：库若为 SQL_ASCII，psycopg 3 会把文本返回成 bytes，
+        # 导致 SQLAlchemy 解析版本号时报错。此处强制按 UTF8 解码。
+        query={"client_encoding": "utf8"},
     )
 
 

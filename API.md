@@ -1,4 +1,4 @@
-# DrillCore 第一阶段接口说明
+# DrillCore 接口说明
 
 ## 运行
 
@@ -233,3 +233,57 @@ python -m app.data_management.importer --source-scope "采集批次A"
 
 甲方钻孔身份核验后，可在 `borehole_index` 对应记录上填入 `external_borehole_id`，并按集成约定更新 `verification_status`。现阶段外部 ID 为 `null`，状态为 `unverified`。关联数据继续使用稳定的本地 `borehole_id`，需要跨系统匹配时结合来源范围与深度基准。
 
+## 第二阶段 · 钻孔可视化
+
+### 启动前后端
+
+在项目根目录启动 FastAPI：
+
+```powershell
+conda activate drillcore
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+另开终端启动前端。当前项目使用支持 Vite 7 的 Node.js（20.19+ 或 22.12+，本地验收使用 24.14），Vite 将 `/api` 代理到上述后端地址。
+
+```powershell
+cd frontend
+npm ci
+npm run dev
+```
+
+打开 [数字岩心平台](http://127.0.0.1:5173)。执行 `npm run build` 生成 `frontend/dist`，可用 `npm run preview` 在本机验收构建产物。
+
+### 页面操作
+
+- 总览按钻孔聚合和分页。扫描长度为每个钻孔的扫描深度区间并集之和，区间相接可合并。展开钻孔可查看当前筛选命中的解译记录，打开详情时继承记录筛选。
+- 详情可切换 RGB、分类及并排模式。滚轮缩放，拖动平移，点击像元可锁定或解除锁定。点击图例、统计图或使用矿物选择器可联动高亮。左侧记录筛选为空时清空查看区域。
+- 分布剖面按原始图像行展示。点击分类图后，剖面标记对应行。分类面积比例的分母包括未定类像元并排除岩心范围外像元。没有岩心像元的行留空。
+- RGB 叠加图可独立浏览。跨图联动需文件尺寸与分类图一致，并且数据说明中有独立的 `RGB叠加图与分类栅格逐像元对齐` 声明。当前数据的 RGB 配准、原行与真实钻孔深度的对应关系及可用反射率光谱待核验。
+
+### 新增 REST API
+
+以下接口的统一前缀为 `/api/visualization`。深度为 m，类别码取自 ENVI 色表。原始 RGB 和解译文件继续使用 `GET /api/files/{file_id}`。
+
+| 方法与路径 | 参数 | 响应 |
+| --- | --- | --- |
+| `GET /summary` | 无 | `borehole_count`、`analysis_count`、`mineral_count`、`scanned_length` 与来源数组 `source_scopes` |
+| `GET /boreholes` | 支持 `keyword`、`source_scope`、`box_code`、`depth_from`、`depth_to`、`mineral_id`、`min_area_pct`、`sort`、`order`、`offset`、`limit` | `borehole_count` 为匹配钻孔总数，`analysis_count` 为匹配解译总数。`items` 为当前页钻孔，含 `borehole_id`、`borehole_name`、`borehole_code`、`source_scope`、`analysis_count`、`match_count`、`intervals` |
+| `GET /boreholes/{borehole_id}/analyses` | 箱号、深度、矿物和面积占比筛选，支持 `offset`、`limit` 及可选的 `locate_id` | `match_count` 为当前筛选的记录总数，`analysis_count` 为该钻孔记录总数，`offset` 为实际偏移，`items` 含记录 ID、箱号、深度和版本。选择矿物时额外返回该项的 `mineral_name` 和 `area_pct` |
+| `GET /analyses/{analysis_id}/raster` | 解译 ID | `width`、`height`、矩阵 `dtype`、`classes`（`code`、`name`、`envi_name`、`rgb`、`role`）、RGB 资源及尺寸 `rgb`、配准状态 `aligned`、ENVI 分类参数 `parameters` |
+| `GET /analyses/{analysis_id}/matrix` | 解译 ID | `application/octet-stream`。零起始行列顺序，无额外文件头。按色表选择 `uint8`、小端 `uint16` 或小端 `uint32`，以 `/raster` 给出的尺寸及类型解码 |
+| `GET /analyses/{analysis_id}/profile` | 解译 ID | `codes` 为各列的类别码，`core_pixels` 为各行岩心像元数，`rows` 为 0～100 的占比矩阵。无岩心像元的行为 `null` |
+
+`keyword` 对钻孔名称或编号做字面关键词匹配。仅端点相接的深度区间不匹配。面积占比阈值要求先选目标矿物，且矿物必须实际检出。分页默认 `offset=0&limit=50`，单页最大 200。总览排序键为 `borehole_name`、`borehole_code`、`source_scope`、`analysis_count`、`first_depth` 或 `match_count`，默认按钻孔名称升序，`order` 可取 `asc` 或 `desc`。`locate_id` 在目标解译符合筛选时返回包含该记录的分页。分类角色取 `mineral`、`unclassified` 或 `outside`。
+
+真实数据概况示例：
+
+```json
+{
+  "borehole_count": 1,
+  "analysis_count": 3,
+  "mineral_count": 9,
+  "scanned_length": 20.0,
+  "source_scopes": ["DrillCore"]
+}
+```

@@ -25,9 +25,8 @@ def _analysis_query():
     ).join(Borehole)
 
 
-def list_analyses(session: Session, filters: AnalysisFilters):
-    """返回包含来源身份的解译记录，矿物条件使用同一条统计记录。"""
-    query = _analysis_query()
+def filter_analyses(query, filters: AnalysisFilters):
+    """复用既有解译过滤规则，包括深度重叠及同条矿物统计匹配。"""
     for column, value in (
         (Analysis.borehole_id, filters.borehole_id),
         (Borehole.borehole_code, filters.borehole_code),
@@ -53,6 +52,12 @@ def list_analyses(session: Session, filters: AnalysisFilters):
             statistics = statistics.where(MineralStatistic.area_pct >= filters.min_area_pct)
         # EXISTS 避免多种矿物同时匹配时重复返回解译记录。
         query = query.where(statistics.exists())
+    return query
+
+
+def list_analyses(session: Session, filters: AnalysisFilters):
+    """返回包含来源身份且符合筛选条件的解译记录。"""
+    query = filter_analyses(_analysis_query(), filters)
     query = query.order_by(Analysis.analysis_id).offset(filters.offset).limit(filters.limit)
     return session.execute(query).mappings().all()
 

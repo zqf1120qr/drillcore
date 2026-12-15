@@ -1,0 +1,158 @@
+<script setup>
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import Filters from '../components/Filters.vue'
+import MatchedRecords from '../components/MatchedRecords.vue'
+import { api } from '../api'
+import { filterLabels, filtersFrom, interval, number } from '../format'
+
+const route = useRoute()
+const router = useRouter()
+const summary = ref(null)
+const minerals = ref([])
+const data = ref(null)
+const error = ref('')
+const initError = ref('')
+const loading = ref(false)
+const overviewFilters = computed(() => filtersFrom(route.query, true))
+const recordFilters = computed(() => filtersFrom(route.query))
+const page = computed(() => Math.max(1, Number.parseInt(route.query.page, 10) || 1))
+const pageSize = computed(() => [10, 20, 50, 100].includes(Number(route.query.size)) ? Number(route.query.size) : 10)
+const summaryItems = [
+  ['borehole_count', '钻孔数量', '个'], ['analysis_count', '解译记录数量', '条'],
+  ['scanned_length', '已扫描岩心总长度', 'm'], ['mineral_count', '目标矿物类别数量', '类'],
+]
+const sortProps = ['borehole_name', 'borehole_code', 'source_scope', 'analysis_count', 'first_depth', 'match_count']
+const sort = computed(() => sortProps.includes(route.query.sort) ? route.query.sort : 'borehole_name')
+const order = computed(() => route.query.order === 'desc' ? 'desc' : 'asc')
+const expanded = ref([])
+const initial = new AbortController()
+onMounted(async () => {
+  try {
+    [summary.value, minerals.value] = await Promise.all([api.summary(initial.signal), api.minerals(initial.signal)])
+  } catch (e) {
+    if (!initial.signal.aborted) initError.value = e.message
+  }
+})
+onUnmounted(() => initial.abort())
+
+watch(() => route.fullPath, async (_, __, cleanup) => {
+  if (route.name !== 'overview') return
+  const controller = new AbortController()
+  cleanup(() => controller.abort())
+  loading.value = true
+  error.value = ''
+  data.value = null
+  expanded.value = []
+  try {
+    const result = await api.holes({
+      ...overviewFilters.value, sort: sort.value, order: order.value,
+      offset: (page.value - 1) * pageSize.value, limit: pageSize.value,
+    }, controller.signal)
+    if (controller.signal.aborted) return
+    const lastPage = Math.max(1, Math.ceil(result.borehole_count / pageSize.value))
+    if (page.value > lastPage) {
+      router.replace({ name: 'overview', query: { ...route.query, page: lastPage } })
+      return
+    }
+    data.value = result
+    if (result.items.length === 1) expanded.value = [result.items[0].borehole_id]
+  } catch (e) {
+    if (!controller.signal.aborted) error.value = e.message
+  } finally {
+    if (!controller.signal.aborted) loading.value = false
+  }
+}, { immediate: true })
+
+function apply(filters) {
+  router.push({ name: 'overview', query: {
+    ...filters, size: pageSize.value === 10 ? undefined : pageSize.value,
+    sort: route.query.sort, order: route.query.order,
+  } })
+}
+function remove(key) {
+  const filters = { ...overviewFilters.value }
+  delete filters[key]
+  if (key === 'mineral_id') delete filters.min_area_pct
+  apply(filters)
+}
+function setPage(value) {
+  router.push({ name: 'overview', query: { ...route.query, page: value === 1 ? undefined : value } })
+}
+function setSize(value) {
+  router.push({ name: 'overview', query: { ...route.query, page: undefined, size: value } })
+}
+function setSort({ prop, order: direction }) {
+  router.push({ name: 'overview', query: {
+    ...route.query, page: undefined, sort: direction ? prop : undefined,
+    order: direction === 'descending' ? 'desc' : undefined,
+  } })
+}
+function detailLink(hole, analysisId) {
+  return { name: 'detail', params: { id: hole.borehole_id }, query: {
+    ...recordFilters.value, analysis: analysisId, back: route.fullPath,
+  } }
+}
+function tag(key, value) {
+  if (key === 'mineral_id') return minerals.value.find((item) => String(item.mineral_id) === value)?.mineral_name ?? value
+  if (key === 'min_area_pct') return '≥ ' + value + '%'
+  if (key.startsWith('depth_')) return value + ' m'
+  return value
+}
+</script>
+
+<template>
+  <h1 class="section-title">钻孔总览</h1>
+  <el-alert v-if="initError" :title="initError" type="error" :closable="false" />
+  <section class="summary-strip" aria-label="数据概况">
+    <div v-for="[key, title, unit] in summaryItems" :key="key" class="summary-item">
+      <span>{{ title }}</span>
+      <div><strong>{{ number(summary?.[key]) }}</strong><small>{{ unit }}</small></div>
+    </div>
+  </section>
+
+  <section class="surface overview-filters" aria-label="查询筛选">
+    <Filters :filters="overviewFilters" :minerals="minerals" :sources="summary?.source_scopes" @apply="apply" />
+  </section>
+
+  <div class="result-strip">
+    <span>查询结果：匹配钻孔 <strong>{{ number(data?.borehole_count) }}</strong> 个，匹配解译记录 <strong>{{ number(data?.analysis_count) }}</strong> 条</span>
+    <div class="active-filters">
+      <span>当前筛选</span>
+      <el-tag v-for="(value, key) in overviewFilters" :key="key" closable effect="plain" @close="remove(key)">
+        {{ filterLabels[key] }}：{{ tag(key, value) }}
+      </el-tag>
+      <span v-if="!Object.keys(overviewFilters).length" class="muted">全部记录</span>
+    </div>
+  </div>
+
+  <section class="surface overview-table" aria-label="钻孔列表" v-loading="loading">
+    <el-alert v-if="error" :title="error" type="error" :closable="false" />
+    <el-table v-else :data="data?.items ?? []" row-key="borehole_id" :expand-row-keys="expanded"
+      :default-sort="{ prop: sort, order: order === 'desc' ? 'descending' : 'ascending' }"
+      @sort-change="setSort" @expand-change="(_, rows) => expanded = rows.map((row) => row.borehole_id)"
+      empty-text="没有匹配的钻孔">
+      <el-table-column type="expand" width="44">
+        <template #default="{ row }">
+          <MatchedRecords :hole="row" :filters="recordFilters" :link="detailLink" />
+        </template>
+      </el-table-column>
+      <el-table-column label="钻孔名称" prop="borehole_name" min-width="118" sortable="custom" />
+      <el-table-column label="钻孔编号" prop="borehole_code" min-width="130" sortable="custom" />
+      <el-table-column label="数据来源" prop="source_scope" min-width="110" sortable="custom" />
+      <el-table-column label="解译记录数量" prop="analysis_count" min-width="126" align="center" sortable="custom" />
+      <el-table-column label="已扫描深度区间" prop="first_depth" min-width="190" sortable="custom">
+        <template #default="{ row }">{{ row.intervals.map(([from, to]) => interval(from, to)).join('、') }}</template>
+      </el-table-column>
+      <el-table-column label="匹配记录数量" prop="match_count" min-width="126" align="center" sortable="custom" />
+      <el-table-column label="操作" width="100" align="center">
+        <template #default="{ row }"><RouterLink :to="detailLink(row)">查看详情</RouterLink></template>
+      </el-table-column>
+    </el-table>
+  </section>
+
+  <el-pagination class="overview-pagination" background :current-page="page" :page-size="pageSize"
+    :total="data?.borehole_count ?? 0" :page-sizes="[10, 20, 50, 100]"
+    layout="total, sizes, prev, pager, next" @update:current-page="setPage" @update:page-size="setSize" />
+</template>
+
