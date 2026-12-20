@@ -5,6 +5,7 @@ export default createRouter({
   routes: [
     { path: '/', name: 'overview', component: () => import('../views/Overview.vue') },
     { path: '/boreholes/:id(\\d+)', name: 'detail', component: () => import('../views/Detail.vue') },
+    { path: '/analysis', name: 'analysis', component: () => import('../views/Analysis.vue') },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
   scrollBehavior(to, from, saved) {

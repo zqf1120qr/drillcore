@@ -287,3 +287,22 @@ npm run dev
   "source_scopes": ["DrillCore"]
 }
 ```
+
+## 第三阶段 · 扩展数据分析（v0.3.0）
+
+在钻孔详情的矿物分类图中选择矩形或多边形。矩形通过拖动绘制，多边形通过依次点击顶点绘制。点击「完成选区」更新右侧信息和下方统计。滚轮可以缩放，选区工具启用时按住 Shift 拖动可平移。清除选区或切换解译记录会恢复整图统计。
+
+在顶部打开「数据分析」，选择钻孔纵向分布、多岩心对比或相似岩心查询。纵向分布可切换紧凑拼接和真实深度比例，并将所选区段加入对比。多岩心对比至少选择两条记录，最多八条。相似查询另需指定参考记录。启动方式见「启动前后端」。
+
+| 接口 | JSON 请求体 | 主要返回字段 |
+| --- | --- | --- |
+| `POST /api/analysis/analyses/{analysis_id}/roi` | `shape` 为 `rectangle` 或 `polygon`，`points` 为 `[column,row]` 数组。矩形传两个对角点，多边形传至少三个顶点 | `shape`、`total_pixels`、`core_pixels`、`outside_pixels`、`unclassified_pixels`、`unclassified_pct` 和 `statistics`。统计项包含 `class_code`、`mineral_name`、`role`、`pixel_count` 和 `area_pct` |
+| `POST /api/analysis/boreholes/{borehole_id}/longitudinal` | 可选 `depth_from`、`depth_to`、`version`、`excluded_ids`。`threshold` 范围 0～1，默认 0.2 | `record_count`、`covered_length`、`missing_length`、`versions`、`segments`。区段包含 `kind`（`record`、`gap`、`conflict`）、`from`、`to`，有数据时包含 `records`。连续区段可包含 `transition`，给出前段 ID、差异度、阈值判定、不可比原因及前三项绝对百分点变化 |
+| `POST /api/analysis/compare` | `analysis_ids` 含 2～8 个不同解译记录 ID | `records` 按请求顺序返回。`minerals` 按标准矿物 ID 对齐，`values` 与记录顺序对应 |
+| `POST /api/analysis/similar` | `reference_id`、可选 `scope`（`all`、`same` 或 `borehole`）、`borehole_id`（指定钻孔时必填）、`depth_from`、`depth_to`、`limit`（1～100，默认 10） | `reference`、`candidate_count`、`comparable_count`、`incomparable_count`、`items`。每项包含 `record`、`similarity`、`reason`、`different_version` |
+
+区域坐标从原始分类矩阵左上角的边界 `[0,0]` 起算。像元中心位于半整数坐标，落在选区边界上的中心计入统计。多边形内部按奇偶规则判定。岩心范围外像元从分母扣除，未定类仍计入分母。选区内无有效岩心时，各类占比为 `null`。
+
+纵向查询使用严格区间重叠规则。显示范围按所选深度裁切，统计和差异仍按原解译记录计算。真实深度比例只用于区段和缺口的布局，图像保留原始宽高比。重叠区段须通过版本筛选或显式排除记录处理。只有实际端点连续、同版本且深度参考一致的区段才进入组成差异计算。
+
+比较和相似查询均以标准矿物 ID 对齐，面积占比为 0～100，未定类单列。矿物已参与解译但未检出时保留 0，未参与解译或缺失时为 `null`。Bray–Curtis 差异度为 `sum(abs(x-y)) / sum(x+y)`，相似度为 `1-D`，两者范围均为 0～1。只有目标矿物集合相同且双方具有有效非零组成时才计算。相似查询排除参考记录，按相似度降序排列，不可比项以 `null` 排在后面。未定类达到 50% 时提示数据质量，不同解译版本提示方法可比性待核验。

@@ -4,8 +4,8 @@ import { FullScreen, Link, RefreshLeft, ZoomIn, ZoomOut } from '@element-plus/ic
 import { api } from '../api'
 import { rgb } from '../format'
 
-const props = defineProps({ meta: Object, matrix: Object, highlight: Number })
-const emit = defineEmits(['pixel', 'highlight'])
+const props = defineProps({ meta: Object, matrix: Object, highlight: Number, region: Object })
+const emit = defineEmits(['pixel', 'highlight', 'region'])
 const viewer = ref(null)
 const layers = reactive({
   rgb: { zoom: 1, x: 0, y: 0 },
@@ -15,6 +15,13 @@ const mode = ref(props.meta.rgb ? 'both' : 'classification')
 const focus = ref('classification')
 const linked = ref(props.meta.aligned)
 const locked = ref(false)
+const tool = ref('browse')
+const vertices = ref([])
+let drawing = false
+let drawingPointer = null
+const canComplete = computed(() => tool.value === 'rectangle'
+  ? vertices.value.length === 2 && vertices.value[0].every((value, i) => value !== vertices.value[1][i])
+  : tool.value === 'polygon' && vertices.value.length >= 3)
 const point = ref(null)
 const imageError = ref('')
 const fullscreen = ref(false)
@@ -99,6 +106,7 @@ function render() {
     const image = kind === 'rgb' ? overlay : classification
     const { width, height } = sourceSize(kind)
     if (image) context.drawImage(image, g.x, g.y, width * g.scale, height * g.scale)
+    if (kind === 'classification') drawRegion(context, g)
     if (!point.value || (kind === 'rgb' && !linked.value)) continue
     // 十字线对准原始像元中心，且仅在影像范围内显示。
     const x = g.x + (point.value.column + 0.5) * g.scale
@@ -121,6 +129,68 @@ function render() {
     context.strokeRect(x - 4, y - 4, 8, 8)
     context.restore()
   }
+}
+
+function drawRegion(context, g) {
+  const shape = vertices.value.length ? tool.value : props.region?.shape
+  let points = vertices.value.length ? vertices.value : props.region?.points
+  if (!points?.length) return
+  if (shape === 'rectangle' && points.length === 2) {
+    const [[x0, y0], [x1, y1]] = points
+    points = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+  }
+  context.beginPath()
+  points.forEach(([x, y], i) => {
+    const screenX = g.x + x * g.scale, screenY = g.y + y * g.scale
+    if (i === 0) context.moveTo(screenX, screenY)
+    else context.lineTo(screenX, screenY)
+  })
+  if (points.length > 2) context.closePath()
+  context.fillStyle = '#1479ef42'
+  context.strokeStyle = '#1263c8'
+  context.lineWidth = 2
+  context.fill('evenodd')
+  context.stroke()
+  for (const [x, y] of points) {
+    context.fillStyle = '#1263c8'
+    context.fillRect(g.x + x * g.scale - 2, g.y + y * g.scale - 2, 4, 4)
+  }
+}
+
+function changeTool(value) {
+  tool.value = value
+  vertices.value = []
+  if (value !== 'browse') {
+    if (mode.value === 'rgb') mode.value = 'classification'
+    focus.value = 'classification'
+    locked.value = false
+    updatePoint(null)
+  }
+  scheduleRender()
+}
+
+function clearRegion() {
+  vertices.value = []
+  emit('region', null)
+  scheduleRender()
+}
+
+function completeRegion() {
+  if (!canComplete.value) return
+  emit('region', { shape: tool.value, points: vertices.value.map((point) => [...point]) })
+  changeTool('browse')
+}
+
+// 逆变换到原图的连续坐标，避免缩放和平移改变选区。
+function regionPoint(event, clamp = false) {
+  const kind = 'classification'
+  const g = geometry(kind)
+  if (g.scale <= 0) return null
+  const { x, y } = position(event, kind)
+  const result = [(x - g.x) / g.scale, (y - g.y) / g.scale]
+  const bounds = [props.meta.width, props.meta.height]
+  if (!clamp && result.some((value, i) => value < 0 || value > bounds[i])) return null
+  return result.map((value, i) => Math.max(0, Math.min(bounds[i], value)))
 }
 
 function scheduleRender() {
@@ -174,6 +244,22 @@ function start(event, kind) {
   if (event.button !== 0) return
   focus.value = kind
   const element = canvas[kind]
+  if (kind === 'classification' && tool.value !== 'browse' && !event.shiftKey) {
+    const vertex = regionPoint(event)
+    if (!vertex) return
+    if (tool.value === 'rectangle') {
+      emit('region', null)
+      vertices.value = [vertex, vertex]
+      drawing = true
+      drawingPointer = event.pointerId
+      element.setPointerCapture(event.pointerId)
+    } else if (vertices.value.length < 256) {
+      if (!vertices.value.length) emit('region', null)
+      vertices.value.push(vertex)
+    }
+    scheduleRender()
+    return
+  }
   element.setPointerCapture(event.pointerId)
   drag = { kind, id: event.pointerId, ...layers[kind], moved: false }
   // 记录拖动起始指针和视口偏移，避免累计鼠标事件造成误差。
@@ -182,6 +268,12 @@ function start(event, kind) {
 }
 
 function move(event, kind) {
+  if (drawing && drawingPointer === event.pointerId) {
+    vertices.value[1] = regionPoint(event, true)
+    scheduleRender()
+    return
+  }
+  if (kind === 'classification' && tool.value !== 'browse' && !drag) return
   if (drag?.id === event.pointerId && drag.kind === kind) {
     const dx = event.clientX - drag.clientX, dy = event.clientY - drag.clientY
     if (Math.hypot(dx, dy) > 4) drag.moved = true
@@ -198,10 +290,16 @@ function move(event, kind) {
 }
 
 function finish(event, kind) {
+  if (drawing && drawingPointer === event.pointerId) {
+    move(event, kind)
+    drawing = false
+    drawingPointer = null
+    return
+  }
   if (drag?.id !== event.pointerId || drag.kind !== kind) return
   const wasClick = !drag.moved
   drag = null
-  if (!wasClick) return
+  if (!wasClick || (kind === 'classification' && tool.value !== 'browse')) return
   const pixel = locate(event, kind)
   if (!pixel) return
   locked.value = !locked.value
@@ -210,6 +308,8 @@ function finish(event, kind) {
 
 function cancelDrag() {
   drag = null
+  drawing = false
+  drawingPointer = null
 }
 
 function reset() {
@@ -233,6 +333,7 @@ function fullscreenChanged() {
 }
 
 watch(mode, async () => {
+  if (mode.value === 'rgb' && tool.value !== 'browse') changeTool('browse')
   if (!kinds.value.includes(focus.value)) focus.value = kinds.value[0]
   await nextTick()
   scheduleRender()
@@ -242,6 +343,7 @@ watch(linked, () => {
   scheduleRender()
 })
 watch(() => props.highlight, buildClassification)
+watch(() => props.region, scheduleRender)
 
 onMounted(() => {
   observer = new ResizeObserver(scheduleRender)
@@ -280,6 +382,17 @@ onUnmounted(() => {
           @click="linked = !linked">联动</el-button>
       </div>
     </div>
+    <div class="viewer-toolbar roi-toolbar">
+      <div class="mode-group" aria-label="选区工具">
+        <button v-for="[value, label] in [['browse','浏览'], ['rectangle','矩形选区'], ['polygon','多边形选区']]"
+          :key="value" type="button" :class="{ selected: tool === value }" :aria-pressed="tool === value"
+          @click="changeTool(value)">{{ label }}</button>
+      </div>
+      <div class="tool-group">
+        <el-button size="small" :disabled="!canComplete" @click="completeRegion">完成选区</el-button>
+        <el-button size="small" :disabled="!vertices.length && !region" @click="clearRegion">清除选区</el-button>
+      </div>
+    </div>
     <el-alert v-if="imageError" :title="imageError" type="warning" :closable="false" />
     <div class="raster-grid" :class="{ single: kinds.length === 1 }">
       <figure v-for="kind in kinds" :key="kind" :class="{ focused: focus === kind }">
@@ -294,7 +407,8 @@ onUnmounted(() => {
       </figure>
     </div>
     <div class="viewer-instructions">
-      <span>滚轮缩放 · 拖动平移 · 点击像元锁定</span>
+      <span v-if="tool === 'browse'">滚轮缩放 · 拖动平移 · 点击像元锁定</span>
+      <span v-else>{{ tool === 'rectangle' ? '拖出矩形' : '依次点击多边形顶点' }} · Shift + 拖动平移</span>
       <span v-if="meta.rgb && !meta.aligned">RGB 与分类图配准待确认</span>
       <span v-if="!meta.rgb">暂无 RGB 叠加图</span>
     </div>

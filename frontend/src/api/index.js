@@ -1,8 +1,13 @@
 const visualization = '/api/visualization'
 
-async function request(path, { params, signal, binary = false } = {}) {
+async function request(path, { params, signal, binary = false, body } = {}) {
   const search = new URLSearchParams(Object.entries(params ?? {}).filter(([, v]) => v != null && v !== ''))
-  const response = await fetch(search.size ? path + '?' + search : path, { signal })
+  const response = await fetch(search.size ? path + '?' + search : path, {
+    signal,
+    ...(body === undefined ? {} : {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    }),
+  })
   if (!response.ok) {
     const body = await response.json().catch(() => null)
     throw new Error(typeof body?.detail === 'string' ? body.detail : '读取失败（HTTP ' + response.status + '）')
@@ -11,6 +16,12 @@ async function request(path, { params, signal, binary = false } = {}) {
 }
 
 export const api = {
+  catalog: (params, signal) => request('/api/analyses', { params, signal }),
+  boreholes: (signal) => request('/api/boreholes', { signal }),
+  roi: (id, body, signal) => request('/api/analysis/analyses/' + id + '/roi', { body, signal }),
+  longitudinal: (id, body, signal) => request('/api/analysis/boreholes/' + id + '/longitudinal', { body, signal }),
+  compare: (body, signal) => request('/api/analysis/compare', { body, signal }),
+  similar: (body, signal) => request('/api/analysis/similar', { body, signal }),
   summary: (signal) => request(visualization + '/summary', { signal }),
   holes: (params, signal) => request(visualization + '/boreholes', { params, signal }),
   hole: (id, signal) => request('/api/boreholes/' + id, { signal }),

@@ -2,10 +2,10 @@
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { init, use } from 'echarts/core'
 import { BarChart } from 'echarts/charts'
-import { GridComponent, TooltipComponent } from 'echarts/components'
+import { GridComponent, TooltipComponent, LegendScrollComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 
-use([BarChart, GridComponent, TooltipComponent, CanvasRenderer])
+use([BarChart, GridComponent, TooltipComponent, LegendScrollComponent, CanvasRenderer])
 const props = defineProps({ option: Object, label: String })
 const emit = defineEmits(['select'])
 const host = ref(null)

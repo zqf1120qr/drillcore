@@ -16,8 +16,8 @@ const overviewLink = computed(() => route.name === 'detail' && typeof route.quer
         <span>数字岩心平台</span>
       </RouterLink>
       <nav aria-label="主导航">
-        <RouterLink :to="overviewLink" class="nav-current">钻孔总览</RouterLink>
-        <button disabled title="后续阶段开放">数据分析</button>
+        <RouterLink :to="overviewLink" :class="{ 'nav-current': route.name !== 'analysis' }">钻孔总览</RouterLink>
+        <RouterLink :to="{ name: 'analysis' }" :class="{ 'nav-current': route.name === 'analysis' }">数据分析</RouterLink>
         <button disabled title="后续阶段开放">智能查询</button>
       </nav>
     </header>

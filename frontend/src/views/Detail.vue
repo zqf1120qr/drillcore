@@ -14,8 +14,10 @@ const route = useRoute()
 const router = useRouter()
 const boreholeId = computed(() => Number(route.params.id))
 const filters = computed(() => filtersFrom(route.query))
+const fromAnalysis = computed(() => typeof route.query.back === 'string' &&
+  (route.query.back === '/analysis' || route.query.back.startsWith('/analysis?')))
 const returnLink = computed(() => typeof route.query.back === 'string' &&
-  (route.query.back === '/' || route.query.back.startsWith('/?')) ? route.query.back : '/')
+  (fromAnalysis.value || route.query.back === '/' || route.query.back.startsWith('/?')) ? route.query.back : '/')
 const borehole = ref(null)
 const minerals = ref([])
 const records = ref(null)
@@ -28,6 +30,28 @@ const infoError = ref('')
 const listLoading = ref(false)
 const detailLoading = ref(false)
 const selection = ref(null)
+const roiRegion = ref(null)
+watch(selected, () => { roiRegion.value = null }, { flush: 'sync' })
+const roiStats = ref(null)
+const roiLoading = ref(false)
+const roiError = ref('')
+
+watch([selected, roiRegion], async ([id, region], _, cleanup) => {
+  roiStats.value = null
+  roiError.value = ''
+  roiLoading.value = Boolean(id && region)
+  if (!id || !region) return
+  const controller = new AbortController()
+  cleanup(() => controller.abort())
+  try {
+    const result = await api.roi(id, region, controller.signal)
+    if (!controller.signal.aborted && id === selected.value && region === roiRegion.value) roiStats.value = result
+  } catch (error) {
+    if (!controller.signal.aborted) roiError.value = error.message
+  } finally {
+    if (!controller.signal.aborted) roiLoading.value = false
+  }
+})
 const rasterState = ref(null)
 const profile = ref(null)
 const profileError = ref('')
@@ -143,6 +167,9 @@ watch([selected, tab], async ([id, name], _, cleanup) => {
 
 const displayedStats = computed(() => {
   if (!selection.value) return []
+  if (roiStats.value) return roiStats.value.statistics
+    .filter((row) => !roiStats.value.core_pixels || includeZeros.value || row.pixel_count > 0)
+    .sort((a, b) => (b.area_pct ?? 0) - (a.area_pct ?? 0) || a.class_code - b.class_code)
   const rows = [...selection.value.statistics]
   const unclassified = rasterState.value?.meta.classes.find((entry) => entry.role === 'unclassified')
   if (unclassified) {
@@ -187,7 +214,7 @@ function choose(code) { highlight.value = highlight.value === code ? null : code
 </script>
 
 <template>
-  <div class="breadcrumb"><RouterLink :to="returnLink">钻孔总览</RouterLink><el-icon><ArrowRight /></el-icon>
+  <div class="breadcrumb"><RouterLink :to="returnLink">{{ fromAnalysis ? '数据分析' : '钻孔总览' }}</RouterLink><el-icon><ArrowRight /></el-icon>
     <span>{{ borehole?.borehole_name ?? '钻孔详情' }}</span></div>
   <el-alert v-if="infoError" :title="infoError" type="error" :closable="false" />
   <header class="surface hole-header">
@@ -221,7 +248,8 @@ function choose(code) { highlight.value = highlight.value === code ? null : code
     </aside>
 
     <RasterViewer v-if="rasterState" :key="selected" :meta="rasterState.meta"
-      :matrix="rasterState.matrix" :highlight="highlight" @highlight="choose" @pixel="pixel = $event" />
+      :matrix="rasterState.matrix" :highlight="highlight" :region="roiRegion"
+      @highlight="choose" @pixel="pixel = $event" @region="roiRegion = $event" />
     <div v-else class="surface viewer-empty" v-loading="detailLoading || listLoading">
       <el-empty v-if="!detailLoading && !listLoading" :description="rasterError || '没有可展示的解译图像'" />
     </div>
@@ -258,6 +286,21 @@ function choose(code) { highlight.value = highlight.value === code ? null : code
         </dl>
         <p v-else class="muted">在分类图上移动鼠标或点击像元。</p>
       </div>
+      <div class="info-section">
+        <h2 class="panel-title">当前选区信息</h2>
+        <p v-if="roiLoading" class="muted">正在统计选区…</p>
+        <el-alert v-else-if="roiError" :title="roiError" type="error" :closable="false" />
+        <dl v-else-if="roiStats" class="metadata">
+          <div><dt>选区类型</dt><dd>{{ roiStats.shape === 'rectangle' ? '矩形' : '多边形' }}</dd></div>
+          <div><dt>选区总像元</dt><dd>{{ number(roiStats.total_pixels) }}</dd></div>
+          <div><dt>岩心像元</dt><dd>{{ number(roiStats.core_pixels) }}</dd></div>
+          <div><dt>岩心范围外像元</dt><dd>{{ number(roiStats.outside_pixels) }}</dd></div>
+          <div><dt>未定类像元</dt><dd>{{ number(roiStats.unclassified_pixels) }}</dd></div>
+          <div><dt>未定类占比</dt><dd>{{ percent(roiStats.unclassified_pct) }}</dd></div>
+        </dl>
+        <p v-else class="muted">当前显示整图统计。</p>
+        <p v-if="roiStats && !roiStats.core_pixels" class="muted">该选区没有有效岩心像元。</p>
+      </div>
     </aside>
   </div>
 
@@ -266,11 +309,11 @@ function choose(code) { highlight.value = highlight.value === code ? null : code
       <el-tab-pane label="矿物统计" name="stats">
         <div v-if="selection">
           <div class="stats-header">
-            <h2 class="panel-title">矿物分类面积统计 · {{ selection.analysis.box_code }} 箱</h2>
+            <h2 class="panel-title">{{ roiStats ? '选区' : '整图' }}矿物分类面积统计 · {{ selection.analysis.box_code }} 箱</h2>
             <el-checkbox v-model="includeZeros">显示未检出矿物</el-checkbox>
           </div>
           <div class="stats-grid">
-            <Chart :option="chartOption" label="矿物分类面积占比横向柱状图"
+            <Chart v-if="!roiStats || roiStats.core_pixels" :option="chartOption" label="矿物分类面积占比横向柱状图"
               :style="{ height: Math.max(220, displayedStats.length * 27 + 44) + 'px' }" @select="choose" />
             <el-table :data="displayedStats" size="small" highlight-current-row
               :row-class-name="({ row }) => highlight === row.class_code ? 'highlighted-stat' : ''"
