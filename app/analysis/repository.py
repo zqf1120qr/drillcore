@@ -22,13 +22,14 @@ def records(session, filters, *, ids=None, exclude_id=None, version=None):
     # 标准矿物可能由同一记录中的多个原始类别组成。
     values = session.execute(
         select(MineralStatistic.analysis_id, Mineral.mineral_id, Mineral.mineral_name,
-               func.sum(MineralStatistic.area_pct))
+               func.sum(MineralStatistic.area_pct), func.sum(MineralStatistic.pixel_count))
         .join(Mineral)
         .where(MineralStatistic.analysis_id.in_([row["analysis_id"] for row in rows]))
         .group_by(MineralStatistic.analysis_id, Mineral.mineral_id, Mineral.mineral_name)
     )
-    for analysis_id, mineral_id, name, pct in values:
-        stats[analysis_id][mineral_id] = {"mineral_id": mineral_id, "name": name, "area_pct": float(pct)}
+    for analysis_id, mineral_id, name, pct, pixels in values:
+        stats[analysis_id][mineral_id] = {"mineral_id": mineral_id, "name": name, "area_pct": float(pct),
+                                          "pixel_count": int(pixels)}
     for row in rows:
         row["composition"] = stats[row["analysis_id"]]
         row["unclassified_pct"] = row["unclassified_pixels"] * 100 / row["core_pixels"] if row["core_pixels"] else None

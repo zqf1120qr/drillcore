@@ -158,6 +158,8 @@ function drawRegion(context, g) {
 }
 
 function changeTool(value) {
+  drawing = false
+  drawingPointer = null
   tool.value = value
   vertices.value = []
   if (value !== 'browse') {
@@ -169,7 +171,18 @@ function changeTool(value) {
   scheduleRender()
 }
 
+function undoVertex() {
+  if (tool.value === 'polygon') { vertices.value.pop(); scheduleRender() }
+}
+function cancelRegion(event) {
+  if (event.key !== 'Escape' || tool.value === 'browse') return
+  drawing = false
+  drawingPointer = null
+  changeTool('browse')
+}
 function clearRegion() {
+  drawing = false
+  drawingPointer = null
   vertices.value = []
   emit('region', null)
   scheduleRender()
@@ -248,14 +261,13 @@ function start(event, kind) {
     const vertex = regionPoint(event)
     if (!vertex) return
     if (tool.value === 'rectangle') {
-      emit('region', null)
       vertices.value = [vertex, vertex]
       drawing = true
       drawingPointer = event.pointerId
       element.setPointerCapture(event.pointerId)
-    } else if (vertices.value.length < 256) {
-      if (!vertices.value.length) emit('region', null)
-      vertices.value.push(vertex)
+    } else if (vertices.value.length < 256 && event.detail !== 2) {
+      const last = vertices.value.at(-1)
+      if (!last || Math.hypot(last[0] - vertex[0], last[1] - vertex[1]) > 0.01) vertices.value.push(vertex)
     }
     scheduleRender()
     return
@@ -294,6 +306,7 @@ function finish(event, kind) {
     move(event, kind)
     drawing = false
     drawingPointer = null
+    completeRegion()
     return
   }
   if (drag?.id !== event.pointerId || drag.kind !== kind) return
@@ -349,6 +362,7 @@ onMounted(() => {
   observer = new ResizeObserver(scheduleRender)
   Object.values(canvas).filter(Boolean).forEach((element) => observer.observe(element))
   document.addEventListener('fullscreenchange', fullscreenChanged)
+  document.addEventListener('keydown', cancelRegion)
   buildClassification()
   if (props.meta.rgb) {
     const image = new Image()
@@ -360,6 +374,7 @@ onMounted(() => {
 onUnmounted(() => {
   observer?.disconnect()
   document.removeEventListener('fullscreenchange', fullscreenChanged)
+  document.removeEventListener('keydown', cancelRegion)
   cancelAnimationFrame(frame)
 })
 </script>
@@ -389,6 +404,7 @@ onUnmounted(() => {
           @click="changeTool(value)">{{ label }}</button>
       </div>
       <div class="tool-group">
+        <el-button v-if="tool === 'polygon'" size="small" :disabled="!vertices.length" @click="undoVertex">撤销顶点</el-button>
         <el-button size="small" :disabled="!canComplete" @click="completeRegion">完成选区</el-button>
         <el-button size="small" :disabled="!vertices.length && !region" @click="clearRegion">清除选区</el-button>
       </div>
@@ -399,6 +415,7 @@ onUnmounted(() => {
         <canvas :ref="element => setCanvas(kind, element)" :aria-label="names[kind]" tabindex="0"
           @focus="focus = kind" @pointerdown="start($event, kind)" @pointermove="move($event, kind)"
           @pointerup="finish($event, kind)" @pointercancel="cancelDrag"
+          @dblclick.prevent="kind === 'classification' && tool === 'polygon' && completeRegion()"
           @pointerleave="!locked && !drag && updatePoint(null)"
           @wheel.prevent="focus = kind; zoom($event.deltaY < 0 ? 1.15 : 1 / 1.15, kind, position($event, kind))" />
         <figcaption>
@@ -408,7 +425,7 @@ onUnmounted(() => {
     </div>
     <div class="viewer-instructions">
       <span v-if="tool === 'browse'">滚轮缩放 · 拖动平移 · 点击像元锁定</span>
-      <span v-else>{{ tool === 'rectangle' ? '拖出矩形' : '依次点击多边形顶点' }} · Shift + 拖动平移</span>
+      <span v-else>{{ tool === 'rectangle' ? '拖出矩形，松开自动统计' : '依次点击顶点，双击或完成选区结束' }} · Esc 取消 · Shift + 拖动平移</span>
       <span v-if="meta.rgb && !meta.aligned">RGB 与分类图配准待确认</span>
       <span v-if="!meta.rgb">暂无 RGB 叠加图</span>
     </div>

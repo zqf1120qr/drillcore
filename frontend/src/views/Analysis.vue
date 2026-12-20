@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api'
 import Longitudinal from '../components/analysis/Longitudinal.vue'
 import Compare from '../components/analysis/Compare.vue'
@@ -32,11 +32,20 @@ onMounted(async () => {
     holes.value = holeList
     minerals.value = mineralList
     const ids = JSON.parse(sessionStorage.getItem('drillcore.analysis.comparison') ?? '[]')
-    const refId = Number(sessionStorage.getItem('drillcore.analysis.reference'))
+    const refId = Number(route.query.reference || sessionStorage.getItem('drillcore.analysis.reference'))
     const restored = await Promise.allSettled(ids.map((id) => api.analysis(id, signal)))
     if (signal.aborted) return
     comparison.value = restored.filter((item) => item.status === 'fulfilled').map((item) => item.value)
     if (refId > 0 && !reference.value) reference.value = await api.analysis(refId, signal)
+    const addId = Number(route.query.add)
+    if (addId > 0) {
+      const record = await api.analysis(addId, signal)
+      if (!signal.aborted) add(record)
+    }
+    if (!signal.aborted && (route.query.add || route.query.reference || route.query.hole || route.query.segment)) {
+      const query = { ...route.query }; delete query.add; delete query.reference; delete query.hole; delete query.segment
+      router.replace({ name: 'analysis', query })
+    }
   } catch (e) {
     if (!controller.signal.aborted) error.value = e.message
   }
@@ -57,9 +66,15 @@ function add(record) {
   }
 }
 function choose(record) {
-  if (purpose.value === 'compare') add(record)
+  if (purpose.value === 'compare') record.forEach(add)
   else reference.value = record
   picker.value = false
+}
+async function clearComparison() {
+  try {
+    await ElMessageBox.confirm('清空当前对比对象？', '确认清空', { confirmButtonText: '清空', cancelButtonText: '取消', type: 'warning' })
+    comparison.value = []
+  } catch { /* 用户取消 */ }
 }
 </script>
 
@@ -71,15 +86,15 @@ function choose(record) {
         <Longitudinal :holes="holes" :minerals="minerals" @add="add" />
       </el-tab-pane>
       <el-tab-pane label="多岩心对比" name="compare" lazy>
-        <Compare :rows="comparison" @pick="openPicker('compare')" @clear="comparison = []"
+        <Compare :rows="comparison" @pick="openPicker('compare')" @clear="clearComparison"
           @remove="id => comparison = comparison.filter(row => row.analysis_id !== id)" />
       </el-tab-pane>
       <el-tab-pane label="相似岩心查询" name="similar" lazy>
-        <Similar :reference="reference" :holes="holes" @pick="openPicker('similar')" @add="add" />
+        <Similar :reference="reference" :holes="holes" :added="comparison.map(row => row.analysis_id)" @pick="openPicker('similar')" @add="add" @compare="tab = 'compare'" />
       </el-tab-pane>
     </el-tabs>
     <RecordPicker v-model="picker" :holes="holes" :title="purpose === 'compare' ? '添加对比岩心' : '选择参考岩心'"
-      :excluded="purpose === 'compare' ? comparison.map(row => row.analysis_id) : []" @select="choose" />
+      :multiple="purpose === 'compare'" :excluded="purpose === 'compare' ? comparison.map(row => row.analysis_id) : []" @select="choose" />
   </div>
 </template>
 

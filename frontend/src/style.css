@@ -262,3 +262,29 @@ strong { font-weight: 650; }
   .compare-charts > div + div { padding-left: 0; border-left: 0; }
 }
 
+
+/* 第三阶段分析控件与详情操作保持紧凑一致。 */
+.analysis-toolbar .el-input, .analysis-toolbar .el-select, .analysis-toolbar .el-button:not(.is-link),
+.analysis-toolbar select { --el-component-size: 32px; height: 32px; }
+.picker-filters .el-input { width: 180px; flex: 0 0 180px; min-width: 180px; }
+.picker-filters .el-select { width: 235px; flex: 0 0 235px; }
+.picker-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
+.table-actions { display: flex; align-items: center; gap: 9px; white-space: nowrap; }
+.table-actions a, .table-actions .el-button.is-link, .analysis-actions a, .analysis-actions .el-button.is-link {
+  font-size: 13px; line-height: 22px; color: var(--blue); padding: 0; margin: 0; height: auto;
+}
+.table-actions .el-button.is-disabled { color: #7b8b9d; }
+.analysis-actions { gap: 9px; }
+.advanced-options { font-size: 13px; color: #465d75; margin: 7px 0; }
+.advanced-options summary { cursor: pointer; color: #365d83; }
+.long-legend { display: flex; flex-wrap: wrap; gap: 7px 13px; padding: 8px; border-bottom: 1px solid var(--line); font-size: 12px; }
+.long-row.record { cursor: pointer; }
+.long-target, .long-transition { cursor: pointer; }
+.quality-note { display: block; color: #91601d; font-size: 12px; line-height: 1.4; }
+.similar-layout { grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); }
+.analysis-section .el-table .cell { line-height: 1.55; }
+@media (max-width: 1300px) {
+  .similar-layout { grid-template-columns: minmax(0,1fr); }
+}
+
+.count-detail { display: block; color: var(--muted); font-size: 12px; }

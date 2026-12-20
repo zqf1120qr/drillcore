@@ -2,15 +2,21 @@ const visualization = '/api/visualization'
 
 async function request(path, { params, signal, binary = false, body } = {}) {
   const search = new URLSearchParams(Object.entries(params ?? {}).filter(([, v]) => v != null && v !== ''))
-  const response = await fetch(search.size ? path + '?' + search : path, {
+  let response
+  try { response = await fetch(search.size ? path + '?' + search : path, {
     signal,
     ...(body === undefined ? {} : {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     }),
-  })
+  }) } catch (error) {
+    if (signal?.aborted) throw error
+    throw new Error('无法连接服务，请检查网络后重试。')
+  }
   if (!response.ok) {
     const body = await response.json().catch(() => null)
-    throw new Error(typeof body?.detail === 'string' ? body.detail : '读取失败（HTTP ' + response.status + '）')
+    if (response.status >= 500) throw new Error('服务暂时不可用，请稍后重试。')
+    if (path.startsWith(visualization + '/analyses/')) throw new Error('当前解译图像或统计资源不可用，请尝试其他记录。')
+    throw new Error(typeof body?.detail === 'string' ? body.detail : response.status === 422 ? '查询条件无效，请检查输入。' : '所需数据不可用，请重新选择或重试。')
   }
   return binary ? response.arrayBuffer() : response.json()
 }

@@ -60,6 +60,7 @@ const rasterError = ref('')
 const error = ref('')
 const tab = ref('stats')
 const includeZeros = ref(false)
+const showPixelCounts = ref(false)
 const highlight = ref(null)
 const pixel = ref(null)
 const initial = new AbortController()
@@ -166,21 +167,11 @@ watch([selected, tab], async ([id, name], _, cleanup) => {
 })
 
 const displayedStats = computed(() => {
-  if (!selection.value) return []
+  if (!selection.value || (roiRegion.value && (!roiStats.value || !roiStats.value.core_pixels))) return []
   if (roiStats.value) return roiStats.value.statistics
-    .filter((row) => !roiStats.value.core_pixels || includeZeros.value || row.pixel_count > 0)
+    .filter((row) => row.role === 'mineral' && (includeZeros.value || row.pixel_count > 0))
     .sort((a, b) => (b.area_pct ?? 0) - (a.area_pct ?? 0) || a.class_code - b.class_code)
   const rows = [...selection.value.statistics]
-  const unclassified = rasterState.value?.meta.classes.find((entry) => entry.role === 'unclassified')
-  if (unclassified) {
-    const analysis = selection.value.analysis
-    rows.push({
-      class_code: unclassified.code, mineral_name: unclassified.name,
-      pixel_count: analysis.unclassified_pixels,
-      area_pct: analysis.unclassified_pixels * 100 / analysis.core_pixels,
-      unclassified: true,
-    })
-  }
   return rows.filter((row) => includeZeros.value || row.pixel_count > 0)
     .sort((a, b) => b.area_pct - a.area_pct || a.class_code - b.class_code)
 })
@@ -221,6 +212,11 @@ function choose(code) { highlight.value = highlight.value === code ? null : code
     <h1 class="section-title">{{ borehole?.borehole_name ?? '钻孔详情' }}</h1>
     <span>钻孔编号 <strong>{{ borehole?.borehole_code ?? '—' }}</strong></span>
     <span>解译记录数量 <strong>{{ number(records?.analysis_count) }}</strong> 条</span>
+    <div class="analysis-actions">
+      <RouterLink :to="{ name: 'analysis', query: { tab: 'longitudinal', hole: boreholeId, segment: selected } }">查看纵向分布</RouterLink>
+      <RouterLink v-if="selected" :to="{ name: 'analysis', query: { tab: 'compare', add: selected } }">加入多岩心对比</RouterLink>
+      <RouterLink v-if="selected" :to="{ name: 'analysis', query: { tab: 'similar', reference: selected } }">查找相似岩心</RouterLink>
+    </div>
   </header>
 
   <div class="detail-grid">
@@ -260,12 +256,14 @@ function choose(code) { highlight.value = highlight.value === code ? null : code
       <dl v-if="selection" class="metadata">
         <div><dt>箱号</dt><dd>{{ selection.analysis.box_code }}</dd></div>
         <div><dt>扫描深度</dt><dd>{{ interval(selection.analysis.depth_from, selection.analysis.depth_to) }}</dd></div>
-        <div><dt>图像尺寸</dt><dd>{{ selection.analysis.image_width }} × {{ selection.analysis.image_height }}</dd></div>
-        <div><dt>岩心像元数</dt><dd>{{ number(selection.analysis.core_pixels) }}</dd></div>
-        <div><dt>未定类像元数</dt><dd>{{ number(selection.analysis.unclassified_pixels) }}</dd></div>
         <div><dt>解译版本</dt><dd>{{ selection.analysis.analysis_version }}</dd></div>
       </dl>
       <p v-else class="muted">暂无解译信息</p>
+      <details v-if="selection" class="advanced-options"><summary>扫描详细信息</summary><dl class="metadata">
+        <div><dt>图像尺寸</dt><dd>{{ selection.analysis.image_width }} × {{ selection.analysis.image_height }}</dd></div>
+        <div><dt>岩心像元数</dt><dd>{{ number(selection.analysis.core_pixels) }}</dd></div>
+        <div><dt>未定类像元数</dt><dd>{{ number(selection.analysis.unclassified_pixels) }}</dd></div>
+      </dl></details>
       <div class="info-section">
         <h2 class="panel-title">矿物分布控制</h2>
         <el-select :model-value="highlight ?? 'all'" :disabled="!rasterState" aria-label="高亮矿物"
@@ -281,7 +279,6 @@ function choose(code) { highlight.value = highlight.value === code ? null : code
         <dl v-if="pixel" class="metadata">
           <div><dt>行号（从 0 开始）</dt><dd data-testid="pixel-row">{{ pixel.row }}</dd></div>
           <div><dt>列号（从 0 开始）</dt><dd data-testid="pixel-column">{{ pixel.column }}</dd></div>
-          <div><dt>类别编码</dt><dd data-testid="pixel-code">{{ pixel.code }}</dd></div>
           <div><dt>类别名称</dt><dd><i class="swatch" :style="{ background: rgb(pixel.rgb) }"></i> {{ pixel.name }}</dd></div>
         </dl>
         <p v-else class="muted">在分类图上移动鼠标或点击像元。</p>
@@ -292,14 +289,18 @@ function choose(code) { highlight.value = highlight.value === code ? null : code
         <el-alert v-else-if="roiError" :title="roiError" type="error" :closable="false" />
         <dl v-else-if="roiStats" class="metadata">
           <div><dt>选区类型</dt><dd>{{ roiStats.shape === 'rectangle' ? '矩形' : '多边形' }}</dd></div>
-          <div><dt>选区总像元</dt><dd>{{ number(roiStats.total_pixels) }}</dd></div>
-          <div><dt>岩心像元</dt><dd>{{ number(roiStats.core_pixels) }}</dd></div>
-          <div><dt>岩心范围外像元</dt><dd>{{ number(roiStats.outside_pixels) }}</dd></div>
-          <div><dt>未定类像元</dt><dd>{{ number(roiStats.unclassified_pixels) }}</dd></div>
+          <div><dt>有效岩心面积</dt><dd>{{ percent(roiStats.total_pixels ? roiStats.core_pixels * 100 / roiStats.total_pixels : null) }}</dd></div>
           <div><dt>未定类占比</dt><dd>{{ percent(roiStats.unclassified_pct) }}</dd></div>
         </dl>
-        <p v-else class="muted">当前显示整图统计。</p>
-        <p v-if="roiStats && !roiStats.core_pixels" class="muted">该选区没有有效岩心像元。</p>
+        <p v-else class="muted">当前统计范围为整图。未定类比例 {{ percent(selection?.analysis.core_pixels ? selection.analysis.unclassified_pixels * 100 / selection.analysis.core_pixels : null) }}。
+          有效岩心面积 {{ percent(selection ? selection.analysis.core_pixels * 100 / (selection.analysis.image_width * selection.analysis.image_height) : null) }}</p>
+        <details v-if="roiStats" class="advanced-options"><summary>详细统计</summary><dl class="metadata">
+          <div><dt>选区总像元</dt><dd>{{ number(roiStats.total_pixels) }}</dd></div>
+          <div><dt>岩心像元</dt><dd>{{ number(roiStats.core_pixels) }}</dd></div>
+          <div><dt>范围外像元</dt><dd>{{ number(roiStats.outside_pixels) }}</dd></div>
+          <div><dt>未定类像元</dt><dd>{{ number(roiStats.unclassified_pixels) }}</dd></div>
+        </dl></details>
+        <p v-if="roiStats && !roiStats.core_pixels" class="muted">选区未覆盖有效岩心，请重新选择。</p>
       </div>
     </aside>
   </div>
@@ -309,11 +310,15 @@ function choose(code) { highlight.value = highlight.value === code ? null : code
       <el-tab-pane label="矿物统计" name="stats">
         <div v-if="selection">
           <div class="stats-header">
-            <h2 class="panel-title">{{ roiStats ? '选区' : '整图' }}矿物分类面积统计 · {{ selection.analysis.box_code }} 箱</h2>
-            <el-checkbox v-model="includeZeros">显示未检出矿物</el-checkbox>
+            <h2 class="panel-title">{{ roiRegion ? '选区' : '整图' }}矿物分类面积统计 · {{ selection.analysis.box_code }} 箱</h2>
+            <div class="analysis-actions"><el-checkbox v-model="includeZeros">显示未检出矿物</el-checkbox>
+              <el-checkbox v-model="showPixelCounts">显示像元数</el-checkbox></div>
           </div>
-          <div class="stats-grid">
-            <Chart v-if="!roiStats || roiStats.core_pixels" :option="chartOption" label="矿物分类面积占比横向柱状图"
+          <p v-if="roiLoading" class="muted">正在统计选区…</p>
+          <el-alert v-else-if="roiError" :title="roiError" type="error" :closable="false" />
+          <p v-else-if="roiStats && !roiStats.core_pixels" class="muted">选区未覆盖有效岩心，请重新选择。</p>
+          <div v-else class="stats-grid">
+            <Chart :option="chartOption" label="矿物分类面积占比横向柱状图"
               :style="{ height: Math.max(220, displayedStats.length * 27 + 44) + 'px' }" @select="choose" />
             <el-table :data="displayedStats" size="small" highlight-current-row
               :row-class-name="({ row }) => highlight === row.class_code ? 'highlighted-stat' : ''"
@@ -326,7 +331,7 @@ function choose(code) { highlight.value = highlight.value === code ? null : code
                   </button>
                 </template>
               </el-table-column>
-              <el-table-column label="分类像元数" align="right" min-width="100">
+              <el-table-column v-if="showPixelCounts" label="分类像元数" align="right" min-width="100">
                 <template #default="{ row }">{{ number(row.pixel_count) }}</template>
               </el-table-column>
               <el-table-column label="分类面积占比" align="right" min-width="110">
@@ -334,7 +339,7 @@ function choose(code) { highlight.value = highlight.value === code ? null : code
               </el-table-column>
             </el-table>
           </div>
-          <p v-if="absent.length" class="muted">未参与该组解译：{{ absent.map((item) => item.mineral_name).join('、') }}</p>
+          <p v-if="absent.length && !roiLoading && !roiError" class="muted">未参与该组解译：{{ absent.map((item) => item.mineral_name).join('、') }}（—）</p>
         </div>
         <el-empty v-else description="暂无矿物统计" :image-size="56" />
       </el-tab-pane>

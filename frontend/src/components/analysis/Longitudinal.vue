@@ -2,48 +2,79 @@
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../../api'
-import { depthBody, detailLink, mineralColor, percentageChange, unclassified } from '../../analysis'
+import { depthBody, detailLink, mineralColor, percentageChange, unclassified, readAnalysisState, saveAnalysisState } from '../../analysis'
 import { interval, number, percent } from '../../format'
 import RasterPreview from './RasterPreview.vue'
 
 const props = defineProps({ holes: Array, minerals: Array })
 const emit = defineEmits(['add'])
 const route = useRoute()
-const form = reactive({ hole: null, depth_from: '', depth_to: '', version: '', threshold: '.2' })
-const target = ref(null)
-const display = ref('compact')
-const imageMode = ref('classification')
+const saved = readAnalysisState('longitudinalOptions', {})
+const form = reactive({ hole: null, depth_from: '', depth_to: '', version: '', threshold: '0.20', ...saved.form })
+if (Number(route.query.hole) && Number(route.query.hole) !== form.hole) Object.assign(form, { hole: Number(route.query.hole), depth_from: '', depth_to: '', version: '' })
+const target = ref(saved.target ?? null)
+const display = ref(saved.display ?? 'compact')
+const imageMode = ref(saved.imageMode ?? 'classification')
+const versions = ref([])
+const dirty = ref(false)
 const data = ref(null)
-const selected = ref(null)
-const excluded = ref([])
+const selected = ref(Number(route.query.segment) || saved.selected || null)
+const selectedRange = ref(route.query.segment ? null : saved.selectedRange ?? null)
+const excluded = ref(route.query.hole ? [] : saved.excluded ?? [])
 const error = ref('')
 const loading = ref(false)
 let request
-const active = computed(() => data.value?.segments.find((segment) => segment.kind === 'record'
-  && segment.records[0].analysis_id === selected.value))
+const rangeKey = segment => segment.from + ':' + segment.to
+const active = computed(() => {
+  const candidates = (data.value?.segments ?? []).filter(segment => segment.kind === 'record'
+    && segment.records[0].analysis_id === selected.value)
+  return candidates.find(segment => rangeKey(segment) === selectedRange.value) ?? candidates[0]
+})
+const scanRange = computed(() => {
+  const records = (data.value?.segments ?? []).flatMap(segment => segment.records ?? [])
+  return records.length ? interval(Math.min(...records.map(row => row.depth_from)),
+    Math.max(...records.map(row => row.depth_to))) : '—'
+})
 const record = computed(() => active.value?.records[0])
 const parts = (row) => [
   ...Object.values(row.composition),
   { mineral_id: unclassified, name: '未定类', area_pct: row.unclassified_pct },
 ]
+const legend = computed(() => {
+  const entries = new Map()
+  for (const segment of data.value?.segments ?? []) {
+    for (const row of segment.records ?? []) for (const part of parts(row)) entries.set(part.mineral_id, part)
+  }
+  return [...entries.values()]
+})
+const clipped = computed(() => record.value && (active.value.from !== record.value.depth_from || active.value.to !== record.value.depth_to))
 const scopedTarget = (row) => target.value == null ? null : row.composition[target.value]?.area_pct
-function choose(segment) { selected.value = segment.records[0].analysis_id }
+function choose(segment) {
+  selected.value = segment.records[0].analysis_id
+  selectedRange.value = rangeKey(segment)
+}
 
 async function run() {
   request?.abort()
   data.value = null
+  dirty.value = false
   error.value = ''
   if (!form.hole) return
   const controller = new AbortController()
   request = controller
   loading.value = true
   try {
+    const threshold = Number(form.threshold)
+    if (form.threshold === '' || !Number.isFinite(threshold) || threshold < 0 || threshold > 1) throw new Error('变化阈值须介于 0 到 1')
     const result = await api.longitudinal(form.hole, {
-      ...depthBody(form), version: form.version || null, threshold: Number(form.threshold), excluded_ids: excluded.value,
+      ...depthBody(form), version: form.version || null, threshold, excluded_ids: excluded.value,
     }, controller.signal)
     if (controller.signal.aborted) return
     data.value = result
-    if (!active.value) selected.value = result.segments.find((row) => row.kind === 'record')?.records[0].analysis_id
+    if (result.versions.length || !form.version) versions.value = result.versions
+    const initial = active.value ?? result.segments.find(row => row.kind === 'record')
+    if (initial) choose(initial)
+    else { selected.value = null; selectedRange.value = null }
   } catch (e) {
     if (!controller.signal.aborted) error.value = e.message
   } finally {
@@ -52,11 +83,12 @@ async function run() {
 }
 function changeHole() {
   form.version = ''
+  versions.value = []
   excluded.value = []
   run()
 }
 function reset() {
-  Object.assign(form, { depth_from: '', depth_to: '', version: '', threshold: '.2' })
+  Object.assign(form, { depth_from: '', depth_to: '', version: '', threshold: '0.20' })
   target.value = null
   display.value = 'compact'
   imageMode.value = 'classification'
@@ -72,11 +104,19 @@ function rowHeight(segment) {
   return segment.kind === 'gap' ? '48px' : segment.kind === 'conflict' ? 'auto' : '122px'
 }
 watch(() => props.holes, (holes) => {
-  if (!form.hole && holes.length) {
-    form.hole = holes[0].borehole_id
+  if (holes.length) {
+    if (!holes.some(hole => hole.borehole_id === form.hole)) form.hole = holes[0].borehole_id
     run()
   }
 }, { immediate: true })
+watch([() => form.depth_from, () => form.depth_to, () => form.version, () => form.threshold], () => {
+  request?.abort()
+  loading.value = false
+  data.value = null
+  dirty.value = true
+}, { flush: 'sync' })
+watch([form, target, display, imageMode, selected, selectedRange, excluded], () => saveAnalysisState('longitudinalOptions',
+  { form: { ...form }, target: target.value, display: display.value, imageMode: imageMode.value, selected: selected.value, selectedRange: selectedRange.value, excluded: excluded.value }), { deep: true })
 onUnmounted(() => request?.abort())
 </script>
 
@@ -88,22 +128,26 @@ onUnmounted(() => request?.abort())
       </el-select></label>
       <label>起始深度 (m) <el-input v-model="form.depth_from" type="number" step="any" /></label>
       <label>终止深度 (m) <el-input v-model="form.depth_to" type="number" step="any" /></label>
-      <label>解译版本 <el-select v-model="form.version" aria-label="解译版本" :disabled="loading">
-        <el-option label="全部版本" value="" />
-        <el-option v-for="version in data?.versions" :key="version" :label="version" :value="version" />
-      </el-select></label>
+
       <label>目标矿物 <el-select v-model="target" aria-label="目标矿物" placeholder="请选择" clearable filterable>
         <el-option v-for="mineral in minerals" :key="mineral.mineral_id" :label="mineral.mineral_name" :value="mineral.mineral_id" />
       </el-select></label>
-      <label>变化阈值 <el-input v-model="form.threshold" type="number" min="0" max="1" step="any" required /></label>
+      <details class="advanced-options"><summary>高级设置</summary><div class="analysis-toolbar">
+        <label>解译版本 <el-select v-model="form.version" aria-label="解译版本" :disabled="loading">
+          <el-option label="全部版本" value="" />
+          <el-option v-for="version in versions" :key="version" :label="version" :value="version" />
+        </el-select></label>
+        <label title="Bray–Curtis 差异度达到该阈值时标为明显变化">变化阈值 <el-input v-model="form.threshold" type="number" min="0" max="1" step="0.01" required /></label>
+      </div></details>
       <label>显示模式 <select v-model="display"><option value="compact">紧凑拼接</option><option value="real">真实深度比例</option></select></label>
       <el-button type="primary" native-type="submit" :loading="loading">分析</el-button>
       <el-button @click="reset">重置</el-button>
     </form>
     <div v-if="data" class="analysis-summary">
-      解译记录 {{ data.record_count }} 条 · 扫描覆盖 {{ number(data.covered_length) }} m · 缺失区间 {{ number(data.missing_length) }} m
+      扫描深度 {{ scanRange }} · 解译记录 {{ data.record_count }} 条 · 扫描覆盖 {{ number(data.covered_length) }} m · 缺失区间 {{ number(data.missing_length) }} m
       <el-button v-if="excluded.length" link type="primary" @click="excluded = []; run()">恢复排除的 {{ excluded.length }} 条记录</el-button>
     </div>
+    <p v-if="dirty" class="analysis-warning">筛选条件已修改，点击分析更新结果。</p>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
   </section>
 
@@ -114,10 +158,11 @@ onUnmounted(() => request?.abort())
         <label>岩心图像 <select v-model="imageMode"><option value="classification">矿物分类</option><option value="rgb">RGB 叠加</option></select></label>
         <b>矿物组成分布</b><b>目标矿物</b><b>区段分析</b>
       </div>
-      <div v-if="!data?.segments.length" class="long-empty">暂无匹配解译区段</div>
+      <div v-if="legend.length" class="long-legend"><span v-for="part in legend" :key="part.mineral_id"><i class="swatch" :style="{ background: mineralColor(part.mineral_id) }"></i>{{ part.name }}</span></div>
+      <div v-if="!data?.segments.length" class="long-empty">{{ loading ? '正在加载区段…' : dirty ? '等待更新分析' : error ? '分析失败，请重试' : form.hole ? '暂无匹配解译区段' : '请选择钻孔' }}</div>
       <div v-for="segment in data?.segments" :key="segment.from + ':' + segment.to"
         class="long-row" :class="[segment.kind, { 'long-active': active === segment, 'long-proportional': display === 'real' }]"
-        :style="{ height: rowHeight(segment) }">
+        :style="{ height: rowHeight(segment) }" @click="segment.kind === 'record' && choose(segment)">
         <template v-if="segment.kind === 'gap'">
           <div class="long-gap"><strong>{{ interval(segment.from, segment.to) }}</strong>
             {{ display === 'compact' ? ' // 断轴 · ' : ' · ' }}无解译数据，缺失 {{ number(segment.to - segment.from) }} m</div>
@@ -155,7 +200,7 @@ onUnmounted(() => request?.abort())
           </div>
           <div class="long-transition">
             <span v-if="segment.transition?.difference != null" :class="{ 'notable-change': segment.transition.notable }">
-              D {{ segment.transition.difference.toFixed(3) }}{{ segment.transition.notable ? ' · 明显变化' : '' }}
+              {{ segment.transition.notable ? '矿物组成变化明显' : '矿物组成变化较小' }}
             </span>
             <span v-else class="muted">{{ segment.transition?.reason ?? '—' }}</span>
           </div>
@@ -172,21 +217,21 @@ onUnmounted(() => request?.abort())
         <dl class="metadata">
           <div><dt>箱号</dt><dd>{{ record.box_code }}</dd></div>
           <div><dt>扫描深度</dt><dd>{{ interval(record.depth_from, record.depth_to) }}</dd></div>
-          <div><dt>图像尺寸</dt><dd>{{ record.image_width }} × {{ record.image_height }}</dd></div>
-          <div><dt>解译版本</dt><dd>{{ record.analysis_version }}</dd></div>
-          <div><dt>岩心像元</dt><dd>{{ number(record.core_pixels) }}</dd></div>
+          <div><dt>未定类比例</dt><dd>{{ percent(record.unclassified_pct) }}</dd></div>
         </dl>
+        <p v-if="clipped" class="analysis-warning">当前显示范围仅覆盖部分解译区间，矿物统计仍基于整条记录。</p>
         <div class="analysis-actions"><RouterLink :to="detailLink(record, route.fullPath)">查看详情</RouterLink>
           <el-button link type="primary" @click="emit('add', record)">加入对比</el-button></div>
         <h2 class="panel-title">相邻区段变化</h2>
         <template v-if="active.transition?.difference != null">
-          <p>Bray–Curtis 差异度 {{ active.transition.difference.toFixed(3) }}</p>
+          <p :class="{ 'notable-change': active.transition.notable }">{{ active.transition.notable ? '矿物组成变化明显' : '矿物组成变化较小' }}</p>
+          <details class="advanced-options"><summary>差异度与阈值</summary><p>Bray–Curtis 差异度 {{ active.transition.difference.toFixed(2) }}，阈值 {{ Number(form.threshold).toFixed(2) }}</p></details>
           <ul class="analysis-data-list"><li v-for="item in active.transition.changes" :key="item.mineral_id">
-            {{ item.name }} <span>{{ percentageChange(item.delta) }}</span></li></ul>
+            {{ item.name }} <span>{{ item.delta > 0 ? '增加 ' : item.delta < 0 ? '减少 ' : '' }}{{ percentageChange(Math.abs(item.delta)) }}</span></li></ul>
         </template>
         <p v-else class="muted">{{ active.transition?.reason ?? '没有与该区段连续相邻的可比较记录。' }}</p>
         <h2 class="panel-title">整段矿物统计</h2>
-        <ul class="analysis-data-list"><li v-for="part in parts(record)" :key="part.mineral_id">
+        <ul class="analysis-data-list"><li v-for="part in parts(record).filter(item => item.area_pct > 0 || item.mineral_id === unclassified).sort((a,b) => (b.area_pct ?? 0) - (a.area_pct ?? 0))" :key="part.mineral_id">
           <span><i class="swatch" :style="{ background: mineralColor(part.mineral_id) }"></i>{{ part.name }}</span>
           <span>{{ percent(part.area_pct) }}</span>
         </li></ul>

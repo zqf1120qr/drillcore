@@ -10,7 +10,7 @@ export const detailLink = (record, back) => ({
 })
 export const unclassifiedPct = (record) => record.unclassified_pct
   ?? (record.core_pixels ? record.unclassified_pixels * 100 / record.core_pixels : null)
-export const percentageChange = (value) => value == null ? '—' : (value > 0 ? '+' : '') + Number(value.toFixed(4)) + ' 个百分点'
+export const percentageChange = (value) => value == null ? '—' : (value > 0 ? '+' : '') + Number(value).toFixed(2) + ' 个百分点'
 
 export function depthBody(filters) {
   const result = {}
@@ -27,14 +27,24 @@ export function depthBody(filters) {
   return result
 }
 
-export function chartOptions(categories, series, stacked = false) {
+export function readAnalysisState(key, fallback) {
+  try { return JSON.parse(sessionStorage.getItem('drillcore.analysis.' + key)) ?? fallback }
+  catch { return fallback }
+}
+export function saveAnalysisState(key, value) {
+  sessionStorage.setItem('drillcore.analysis.' + key, JSON.stringify(value))
+}
+
+export function chartOptions(categories, series, stacked = false, horizontal = false) {
+  const category = { type: 'category', data: categories, axisLabel: { interval: 0, rotate: !horizontal && categories.length > 5 ? 24 : 0 } }
+  const scale = { type: 'value', max: stacked ? 100 : undefined, axisLabel: { formatter: '{value}%' },
+    splitLine: { lineStyle: { color: '#dce7f1' } } }
   return {
     animation: false, tooltip: { trigger: 'axis', valueFormatter: percent },
     legend: { type: 'scroll', top: 3, left: 8, right: 8 },
-    grid: { left: 53, right: 15, bottom: 65, top: 48 },
-    xAxis: { type: 'category', data: categories, axisLabel: { interval: 0, rotate: categories.length > 5 ? 26 : 0 } },
-    yAxis: { type: 'value', max: stacked ? 100 : undefined, axisLabel: { formatter: '{value}%' },
-      splitLine: { lineStyle: { color: '#dce7f1' } } },
+    grid: { left: horizontal ? 88 : 53, right: 20, bottom: horizontal ? 34 : 70, top: 48, containLabel: true },
+    xAxis: horizontal ? scale : category,
+    yAxis: horizontal ? { ...category, inverse: true } : scale,
     series: series.map((entry) => ({ type: 'bar', barMaxWidth: 34, ...entry, stack: stacked ? 'composition' : undefined })),
   }
 }

@@ -1,14 +1,6 @@
 export const number = (value) => value == null ? '—' : Number(value).toLocaleString('zh-CN', { maximumFractionDigits: 4 })
-const tracePercent = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 8 })
-
 export function percent(value) {
-  if (value == null) return '—'
-  const fraction = Number(value)
-  // 保留微量矿物的非零面积信息，避免两位小数舍入为零。
-  if (fraction > 0 && fraction < 0.01) {
-    return fraction < 0.00000001 ? '<0.00000001%' : tracePercent.format(fraction) + '%'
-  }
-  return fraction.toFixed(2) + '%'
+  return value == null ? '—' : Number(value).toFixed(2) + '%'
 }
 export const interval = (start, end) => number(start) + '–' + number(end) + ' m'
 export const rgb = (color) => color ? 'rgb(' + color.join(', ') + ')' : 'transparent'
