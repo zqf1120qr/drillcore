@@ -11,7 +11,9 @@ from sqlalchemy.orm import Session
 
 from .database import PROJECT_ROOT, SessionLocal
 from .models import Analysis, AnalysisFile, Borehole, Mineral, MineralStatistic
-from .parser import DATA_DIRECTORY, INTERPRETED_DIR, ParsedAnalysis, discover_directories, parse_analysis
+from .parser import (
+    DATA_DIRECTORY, DEFAULT_ANALYSIS_VERSION, INTERPRETED_DIR, ParsedAnalysis, discover_directories, parse_analysis,
+)
 
 
 def save_analysis(
@@ -103,6 +105,8 @@ def main() -> int:
     for directory in directories:
         try:
             data = parse_analysis(directory, PROJECT_ROOT)
+            if data.analysis_version == DEFAULT_ANALYSIS_VERSION:
+                print(f"提示 {directory.name}：TXT 未提供解译版本，使用 {DEFAULT_ANALYSIS_VERSION}")
             with SessionLocal.begin() as session:
                 outcome = save_analysis(session, data, source_scope)
             if outcome == "inserted":

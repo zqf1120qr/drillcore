@@ -13,6 +13,7 @@ from spectral.io import envi
 
 DATA_DIRECTORY = "解译后数据"
 INTERPRETED_DIR = "02_解译后"
+DEFAULT_ANALYSIS_VERSION = "未标注版本"
 FILE_TYPES = {".dat": "DAT", ".hdr": "HDR", ".csv": "CSV", ".png": "RGB", ".webp": "RGB"}
 DEPTH_PATTERN = r"(-?\d+(?:\.\d+)?)\s*(?:m|米)?\s*[-‐‑‒–—−－~～至]\s*(-?\d+(?:\.\d+)?)\s*(?:m|米)?"
 
@@ -105,14 +106,30 @@ def _only(paths: list[T], description: str) -> T:
     return paths[0]
 
 
+def _analysis_files(interpreted: Path) -> dict[str, Path]:
+    """优先按主判成果文件名选择，并兼容原有单一文件类型目录。"""
+    paths = [path for path in interpreted.iterdir() if path.is_file()]
+    stems = {"DAT": "矿物分类", "HDR": "矿物分类", "CSV": "矿物面积统计", "RGB": "矿物叠加RGB"}
+    files = {}
+    for kind, stem in stems.items():
+        candidates = [path for path in paths if FILE_TYPES.get(path.suffix.lower()) == kind
+                      and path.stem != "多矿物判识"]
+        preferred = [path for path in candidates if path.stem == stem]
+        files[kind] = _only(preferred or candidates, kind)
+    return files
+
+
 def _read_classes(header: dict) -> dict[int, ClassInfo]:
     # ENVI 标准按照 class names 和 class lookup 的顺序定义类别码。
     names = header["class names"]
     colors = list(map(int, header["class lookup"]))
     if len(names) != int(header["classes"]) or len(colors) != 3 * len(names):
         raise ValueError("HDR 类别数量与名称或颜色表不一致")
+    # 新版 HDR 的 Outside 与旧版 Outside core 表示同一特殊类别。
+    # 统一名称供既有可视化、剖面和区域统计识别，保持原始类别码及颜色。
     return {
-        code: ClassInfo(name, tuple(colors[3 * code:3 * code + 3]))
+        code: ClassInfo("Outside core" if name.casefold() == "outside" else name,
+                        tuple(colors[3 * code:3 * code + 3]))
         for code, name in enumerate(names)
     }
 
@@ -173,12 +190,27 @@ def _read_statistics(
     if core_pixels <= 0 or outside == unclassified:
         raise ValueError("无法确定有效的岩心像元")
     csv = pd.read_csv(StringIO(read_text(csv_path)), dtype=str, keep_default_na=False)
-    columns = ["孔号", "箱号", "深度", "类别码", "矿物类别", "像元数", "岩心像元数", "面积占比_pct"]
+    if "主判点数" in csv.columns:
+        # 新版 CSV 不再重复钻孔身份；类别行只使用主判字段，页尾有效岩心作为分母。
+        columns = ["类别码", "矿物或类别", "主判点数", "主判面积比例(%)"]
+        core_row = _only(csv.loc[(csv["类别码"] == "") & (csv["矿物或类别"] == "有效岩心"),
+                                 "主判点数"].tolist(), "CSV 有效岩心汇总")
+        core_total = int(core_row)
+        if core_total != core_pixels:
+            raise ValueError("CSV 有效岩心汇总与 DAT 不一致")
+        rows = ((code, name, pixels, core_total, percentage)
+                for code, name, pixels, percentage in csv.loc[csv["类别码"] != "", columns]
+                .itertuples(index=False, name=None))
+    else:
+        # 保留旧版逐行孔号、箱号和深度核验。
+        for hole, box, depth in csv[["孔号", "箱号", "深度"]].itertuples(index=False, name=None):
+            if (hole.strip(), box.strip(), *parse_depth(depth)) != identity:
+                raise ValueError("CSV 与 TXT 的孔号、箱号或深度区间不一致")
+        columns = ["类别码", "矿物类别", "像元数", "岩心像元数", "面积占比_pct"]
+        rows = csv[columns].itertuples(index=False, name=None)
     seen = set()
     minerals = []
-    for hole, box, depth, code_text, name, pixels, denominator, percentage in csv[columns].itertuples(index=False, name=None):
-        if (hole.strip(), box.strip(), *parse_depth(depth)) != identity:
-            raise ValueError("CSV 与 TXT 的孔号、箱号或深度区间不一致")
+    for code_text, name, pixels, denominator, percentage in rows:
         code = int(code_text)
         name = name.strip()
         if code in seen or code not in classes or not name or names.get(code, name) != name:
@@ -219,20 +251,20 @@ def parse_analysis(directory: Path, root: Path) -> ParsedAnalysis:
     if note.resolve() != note:
         raise ValueError("数据说明须位于对应的数据目录中")
     lines = [line.strip() for line in read_text(note).splitlines() if line.strip()]
-    identity = re.fullmatch(r"(.+?)\s*[(（]([^()（）]+)[)）]\s*(\S+)\s*箱\s*(.+)", lines[0] if lines else "")
-    version = re.search(r"^解译版本(?:\s*[:：]\s*|\s+)(.+)$", "\n".join(lines), re.MULTILINE)
-    if identity is None or version is None:
-        raise ValueError("TXT 缺少可识别的钻孔、箱号、深度或解译版本")
+    identity = re.fullmatch(
+        r"(.+?)\s*[(（]([^()（）]+)[)）]\s*(\S+)\s*箱\s*(?:标称深度\s*[:：]?\s*)?(.+)",
+        lines[0] if lines else "",
+    )
+    version = re.search(r"^解译版本(?:[^\S\n]*[:：][^\S\n]*|[^\S\n]+)(.+)$", "\n".join(lines), re.MULTILINE)
+    if identity is None:
+        raise ValueError("TXT 缺少可识别的钻孔、箱号或深度")
+    analysis_version = version.group(1).strip() if version else DEFAULT_ANALYSIS_VERSION
     name, code, box, depth = (item.strip() for item in identity.groups())
     depth_from, depth_to = parse_depth(depth)
     class_line = next((line for line in lines if re.match(r"类别码\s*[:：]", line)), "")
     names = {int(key): label.strip() for key, label in re.findall(r"(\d+)\s+([^，,。；;]+)", class_line)}
 
-    paths = [path for path in interpreted.iterdir() if path.is_file()]
-    files = {
-        kind: _only([path for path in paths if FILE_TYPES.get(path.suffix.lower()) == kind], kind)
-        for kind in ("DAT", "HDR", "CSV", "RGB")
-    }
+    files = _analysis_files(interpreted)
     if any(path.resolve() != path for path in files.values()):
         raise ValueError("原始解译文件须位于对应的解译子目录中")
     matrix, classes = read_classification(files["HDR"], files["DAT"])
@@ -244,7 +276,7 @@ def parse_analysis(directory: Path, root: Path) -> ParsedAnalysis:
         image.verify()
     height, width = matrix.shape
     return ParsedAnalysis(
-        name, code, box, depth_from, depth_to, version.group(1), width, height,
+        name, code, box, depth_from, depth_to, analysis_version, width, height,
         core_pixels, unclassified, directory.relative_to(root).as_posix(),
         overlay_size, minerals, [_file_info(root, path, kind) for kind, path in files.items()],
     )
