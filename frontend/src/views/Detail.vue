@@ -183,7 +183,7 @@ const chartOption = computed(() => ({
   animation: false,
   grid: { top: 8, bottom: 32, left: 76, right: 55 },
   tooltip: { trigger: 'item', valueFormatter: (value) => percent(value) },
-  xAxis: { type: 'value', axisLabel: { formatter: '{value}%' }, splitLine: { lineStyle: { color: '#e4ecf4' } } },
+  xAxis: { type: 'value', splitNumber: 4, axisLabel: { formatter: '{value}%' }, splitLine: { lineStyle: { color: '#e4ecf4' } } },
   yAxis: { type: 'category', inverse: true, data: displayedStats.value.map((row) => row.mineral_name) },
   series: [{
     type: 'bar', barMaxWidth: 19,
@@ -243,70 +243,88 @@ function choose(code) { highlight.value = highlight.value === code ? null : code
         :total="records.match_count" small layout="prev, pager, next" @update:current-page="page => loadRecords(page)" />
     </aside>
 
-    <RasterViewer v-if="rasterState" :key="selected" :meta="rasterState.meta"
-      :matrix="rasterState.matrix" :highlight="highlight" :region="roiRegion"
-      @highlight="choose" @pixel="pixel = $event" @region="roiRegion = $event" />
-    <div v-else class="surface viewer-empty" v-loading="detailLoading || listLoading">
-      <el-empty v-if="!detailLoading && !listLoading" :description="rasterError || '没有可展示的解译图像'" />
+    <div class="viewer-column">
+      <section class="surface info-bar" aria-label="解译信息与显示控制">
+        <el-alert v-if="error" :title="error" type="error" :closable="false" />
+        <div class="info-bar-top">
+          <div class="info-identity">
+            <div class="info-line">
+              <h2 class="panel-title">当前解译信息</h2>
+              <dl v-if="selection" class="inline-meta">
+                <div><dt>箱号</dt><dd>{{ selection.analysis.box_code }}</dd></div>
+                <div><dt>扫描深度</dt><dd>{{ interval(selection.analysis.depth_from, selection.analysis.depth_to) }}</dd></div>
+                <div><dt>解译版本</dt><dd>{{ selection.analysis.analysis_version }}</dd></div>
+              </dl>
+              <p v-else class="muted">暂无解译信息</p>
+            </div>
+            <details v-if="selection" class="advanced-options info-details"><summary>扫描详细信息</summary>
+              <dl class="inline-meta">
+                <div><dt>图像尺寸</dt><dd>{{ selection.analysis.image_width }} × {{ selection.analysis.image_height }}</dd></div>
+                <div><dt>岩心像元数</dt><dd>{{ number(selection.analysis.core_pixels) }}</dd></div>
+                <div><dt>未定类像元数</dt><dd>{{ number(selection.analysis.unclassified_pixels) }}</dd></div>
+              </dl>
+            </details>
+          </div>
+          <div class="info-highlight">
+            <h2 class="panel-title">矿物分布控制</h2>
+            <el-select :model-value="highlight ?? 'all'" :disabled="!rasterState" size="small" aria-label="高亮矿物"
+              @change="value => highlight = value === 'all' ? null : value">
+              <el-option label="全部矿物" value="all" />
+              <el-option v-for="entry in rasterState?.meta.classes" :key="entry.code" :label="entry.name" :value="entry.code">
+                <i class="swatch" :style="{ background: rgb(entry.rgb) }"></i> {{ entry.name }}
+              </el-option>
+            </el-select>
+          </div>
+        </div>
+      </section>
+
+      <RasterViewer v-if="rasterState" :key="selected" :meta="rasterState.meta"
+        :matrix="rasterState.matrix" :highlight="highlight" :region="roiRegion"
+        @highlight="choose" @pixel="pixel = $event" @region="roiRegion = $event" />
+      <div v-else class="surface viewer-empty" v-loading="detailLoading || listLoading">
+        <el-empty v-if="!detailLoading && !listLoading" :description="rasterError || '没有可展示的解译图像'" />
+      </div>
+
+      <section class="surface info-bar info-bar-live" aria-label="像元与选区信息">
+        <div class="info-bar-split">
+          <div class="info-block">
+            <h2 class="panel-title">当前像元信息 <el-tag v-if="pixel?.locked" size="small">已锁定</el-tag></h2>
+            <dl v-if="pixel" class="inline-meta">
+              <div><dt>行号（从 0 开始）</dt><dd data-testid="pixel-row">{{ pixel.row }}</dd></div>
+              <div><dt>列号（从 0 开始）</dt><dd data-testid="pixel-column">{{ pixel.column }}</dd></div>
+              <div><dt>类别名称</dt><dd><i class="swatch" :style="{ background: rgb(pixel.rgb) }"></i> {{ pixel.name }}</dd></div>
+            </dl>
+            <p v-else class="muted">在分类图上移动鼠标或点击像元。</p>
+          </div>
+          <div class="info-block">
+            <h2 class="panel-title">当前选区信息</h2>
+            <p v-if="roiLoading" class="muted">正在统计选区…</p>
+            <el-alert v-else-if="roiError" :title="roiError" type="error" :closable="false" />
+            <template v-else-if="roiStats">
+              <dl class="inline-meta">
+                <div><dt>选区类型</dt><dd>{{ roiStats.shape === 'rectangle' ? '矩形' : '多边形' }}</dd></div>
+                <div><dt>有效岩心面积</dt><dd>{{ percent(roiStats.total_pixels ? roiStats.core_pixels * 100 / roiStats.total_pixels : null) }}</dd></div>
+                <div><dt>未定类占比</dt><dd>{{ percent(roiStats.unclassified_pct) }}</dd></div>
+              </dl>
+              <p v-if="!roiStats.core_pixels" class="muted">选区未覆盖有效岩心，请重新选择。</p>
+              <details class="advanced-options info-details"><summary>详细统计</summary>
+                <dl class="inline-meta">
+                  <div><dt>选区总像元</dt><dd>{{ number(roiStats.total_pixels) }}</dd></div>
+                  <div><dt>岩心像元</dt><dd>{{ number(roiStats.core_pixels) }}</dd></div>
+                  <div><dt>范围外像元</dt><dd>{{ number(roiStats.outside_pixels) }}</dd></div>
+                  <div><dt>未定类像元</dt><dd>{{ number(roiStats.unclassified_pixels) }}</dd></div>
+                </dl>
+              </details>
+            </template>
+            <p v-else class="muted">当前统计范围为整图。未定类比例 {{ percent(selection?.analysis.core_pixels ? selection.analysis.unclassified_pixels * 100 / selection.analysis.core_pixels : null) }}。
+              有效岩心面积 {{ percent(selection ? selection.analysis.core_pixels * 100 / (selection.analysis.image_width * selection.analysis.image_height) : null) }}</p>
+          </div>
+        </div>
+      </section>
     </div>
 
-    <aside class="surface info-panel" aria-label="解译与像元信息">
-      <h2 class="panel-title">当前解译信息</h2>
-      <el-alert v-if="error" :title="error" type="error" :closable="false" />
-      <dl v-if="selection" class="metadata">
-        <div><dt>箱号</dt><dd>{{ selection.analysis.box_code }}</dd></div>
-        <div><dt>扫描深度</dt><dd>{{ interval(selection.analysis.depth_from, selection.analysis.depth_to) }}</dd></div>
-        <div><dt>解译版本</dt><dd>{{ selection.analysis.analysis_version }}</dd></div>
-      </dl>
-      <p v-else class="muted">暂无解译信息</p>
-      <details v-if="selection" class="advanced-options"><summary>扫描详细信息</summary><dl class="metadata">
-        <div><dt>图像尺寸</dt><dd>{{ selection.analysis.image_width }} × {{ selection.analysis.image_height }}</dd></div>
-        <div><dt>岩心像元数</dt><dd>{{ number(selection.analysis.core_pixels) }}</dd></div>
-        <div><dt>未定类像元数</dt><dd>{{ number(selection.analysis.unclassified_pixels) }}</dd></div>
-      </dl></details>
-      <div class="info-section">
-        <h2 class="panel-title">矿物分布控制</h2>
-        <el-select :model-value="highlight ?? 'all'" :disabled="!rasterState" aria-label="高亮矿物"
-          @change="value => highlight = value === 'all' ? null : value">
-          <el-option label="全部矿物" value="all" />
-          <el-option v-for="entry in rasterState?.meta.classes" :key="entry.code" :label="entry.name" :value="entry.code">
-            <i class="swatch" :style="{ background: rgb(entry.rgb) }"></i> {{ entry.name }}
-          </el-option>
-        </el-select>
-      </div>
-      <div class="info-section">
-        <h2 class="panel-title">当前像元信息 <el-tag v-if="pixel?.locked" size="small">已锁定</el-tag></h2>
-        <dl v-if="pixel" class="metadata">
-          <div><dt>行号（从 0 开始）</dt><dd data-testid="pixel-row">{{ pixel.row }}</dd></div>
-          <div><dt>列号（从 0 开始）</dt><dd data-testid="pixel-column">{{ pixel.column }}</dd></div>
-          <div><dt>类别名称</dt><dd><i class="swatch" :style="{ background: rgb(pixel.rgb) }"></i> {{ pixel.name }}</dd></div>
-        </dl>
-        <p v-else class="muted">在分类图上移动鼠标或点击像元。</p>
-      </div>
-      <div class="info-section">
-        <h2 class="panel-title">当前选区信息</h2>
-        <p v-if="roiLoading" class="muted">正在统计选区…</p>
-        <el-alert v-else-if="roiError" :title="roiError" type="error" :closable="false" />
-        <dl v-else-if="roiStats" class="metadata">
-          <div><dt>选区类型</dt><dd>{{ roiStats.shape === 'rectangle' ? '矩形' : '多边形' }}</dd></div>
-          <div><dt>有效岩心面积</dt><dd>{{ percent(roiStats.total_pixels ? roiStats.core_pixels * 100 / roiStats.total_pixels : null) }}</dd></div>
-          <div><dt>未定类占比</dt><dd>{{ percent(roiStats.unclassified_pct) }}</dd></div>
-        </dl>
-        <p v-else class="muted">当前统计范围为整图。未定类比例 {{ percent(selection?.analysis.core_pixels ? selection.analysis.unclassified_pixels * 100 / selection.analysis.core_pixels : null) }}。
-          有效岩心面积 {{ percent(selection ? selection.analysis.core_pixels * 100 / (selection.analysis.image_width * selection.analysis.image_height) : null) }}</p>
-        <details v-if="roiStats" class="advanced-options"><summary>详细统计</summary><dl class="metadata">
-          <div><dt>选区总像元</dt><dd>{{ number(roiStats.total_pixels) }}</dd></div>
-          <div><dt>岩心像元</dt><dd>{{ number(roiStats.core_pixels) }}</dd></div>
-          <div><dt>范围外像元</dt><dd>{{ number(roiStats.outside_pixels) }}</dd></div>
-          <div><dt>未定类像元</dt><dd>{{ number(roiStats.unclassified_pixels) }}</dd></div>
-        </dl></details>
-        <p v-if="roiStats && !roiStats.core_pixels" class="muted">选区未覆盖有效岩心，请重新选择。</p>
-      </div>
-    </aside>
-  </div>
-
-  <section class="surface analysis-tabs" aria-label="统计分析" v-loading="detailLoading">
-    <el-tabs v-model="tab">
+    <aside class="surface side-analysis" aria-label="统计分析" v-loading="detailLoading">
+      <el-tabs v-model="tab">
       <el-tab-pane label="矿物统计" name="stats">
         <div v-if="selection">
           <div class="stats-header">
@@ -319,7 +337,7 @@ function choose(code) { highlight.value = highlight.value === code ? null : code
           <p v-else-if="roiStats && !roiStats.core_pixels" class="muted">选区未覆盖有效岩心，请重新选择。</p>
           <div v-else class="stats-grid">
             <Chart :option="chartOption" label="矿物分类面积占比横向柱状图"
-              :style="{ height: Math.max(220, displayedStats.length * 27 + 44) + 'px' }" @select="choose" />
+              :style="{ height: Math.max(200, displayedStats.length * 24 + 40) + 'px' }" @select="choose" />
             <el-table :data="displayedStats" size="small" highlight-current-row
               :row-class-name="({ row }) => highlight === row.class_code ? 'highlighted-stat' : ''"
               @row-click="row => choose(row.class_code)">
@@ -364,20 +382,23 @@ function choose(code) { highlight.value = highlight.value === code ? null : code
         <el-empty v-else description="暂无分类文件参数" :image-size="56" />
       </el-tab-pane>
       <el-tab-pane label="原始文件" name="files">
-        <el-table v-if="selection" :data="selection.files" size="small">
-          <el-table-column label="类型" prop="file_type" width="80" />
-          <el-table-column label="文件名" prop="file_name" min-width="145" />
-          <el-table-column label="文件大小（字节）" min-width="130">
-            <template #default="{ row }">{{ number(row.file_size) }}</template>
-          </el-table-column>
-          <el-table-column label="SHA256" prop="file_hash" min-width="240" show-overflow-tooltip />
-          <el-table-column label="操作" width="95">
-            <template #default="{ row }"><a :href="api.fileUrl(row.file_id)" download>下载</a></template>
-          </el-table-column>
-        </el-table>
+        <ul v-if="selection?.files.length" class="file-list">
+          <li v-for="row in selection.files" :key="row.file_id">
+            <div class="file-head">
+              <span class="file-type">{{ row.file_type }}</span>
+              <strong class="file-name" :title="row.file_name">{{ row.file_name }}</strong>
+              <a :href="api.fileUrl(row.file_id)" download>下载</a>
+            </div>
+            <div class="file-meta">
+              <span>{{ number(row.file_size) }} 字节</span>
+              <span class="file-hash" :title="'SHA256 ' + row.file_hash">SHA256 {{ row.file_hash }}</span>
+            </div>
+          </li>
+        </ul>
         <el-empty v-else description="暂无原始文件" :image-size="56" />
       </el-tab-pane>
-    </el-tabs>
-  </section>
+      </el-tabs>
+    </aside>
+  </div>
 </template>
 
