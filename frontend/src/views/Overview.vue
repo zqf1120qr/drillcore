@@ -141,8 +141,27 @@ function tag(key, value) {
       <el-table-column label="钻孔编号" prop="borehole_code" min-width="130" sortable="custom" />
       <el-table-column label="数据来源" prop="source_scope" min-width="110" sortable="custom" />
       <el-table-column label="解译记录数量" prop="analysis_count" min-width="126" align="center" sortable="custom" />
-      <el-table-column label="已扫描深度区间" prop="first_depth" min-width="190" sortable="custom">
-        <template #default="{ row }">{{ row.intervals.map(([from, to]) => interval(from, to)).join('、') }}</template>
+      <el-table-column prop="first_depth" min-width="196" sortable="custom">
+        <template #header>
+          <el-tooltip content="全孔扫描覆盖区间（重叠与相邻区间已合并），不受当前筛选影响" placement="top">
+            <span>扫描覆盖（全孔）</span>
+          </el-tooltip>
+        </template>
+        <template #default="{ row }">
+          <el-tooltip v-if="row.intervals.length > 2" placement="top" :show-after="150">
+            <template #content>
+              <div class="interval-list">
+                <div v-for="([from, to], index) in row.intervals" :key="index">{{ interval(from, to) }}</div>
+                <div class="interval-list-note">{{ row.analysis_count }} 条记录合并为 {{ row.intervals.length }} 段（相邻或重叠区间已合并）</div>
+              </div>
+            </template>
+            <span class="interval-brief">
+              {{ row.intervals.slice(0, 2).map(([from, to]) => interval(from, to)).join('、') }}
+              <small>共 {{ row.intervals.length }} 段</small>
+            </span>
+          </el-tooltip>
+          <span v-else>{{ row.intervals.map(([from, to]) => interval(from, to)).join('、') || '—' }}</span>
+        </template>
       </el-table-column>
       <el-table-column label="匹配记录数量" prop="match_count" min-width="126" align="center" sortable="custom" />
       <el-table-column label="操作" width="100" align="center">

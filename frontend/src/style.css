@@ -68,6 +68,10 @@ strong { font-weight: 650; }
 .active-filters { border-left: 1px solid #bacde4; padding-left: 16px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .muted { color: var(--muted); }
 .overview-table { overflow: hidden; }
+.interval-brief { color: #304860; white-space: nowrap; cursor: help; }
+.interval-brief small { margin-left: 5px; color: var(--muted); font-size: 12px; }
+.interval-list { max-height: 240px; overflow-y: auto; line-height: 1.7; }
+.interval-list-note { margin-top: 4px; padding-top: 4px; border-top: 1px solid rgba(255,255,255,.25); font-size: 12px; opacity: .8; }
 .el-table { --el-table-header-bg-color: #e7f0fb; --el-table-header-text-color: #203b5b; --el-table-border-color: #e1eaf3; --el-table-row-hover-bg-color: #edf5ff; }
 .el-table th.el-table__cell { font-weight: 650; }
 .el-table td.el-table__cell { padding-top: 10px; padding-bottom: 10px; }
