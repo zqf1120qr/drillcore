@@ -244,43 +244,11 @@ function choose(code) { highlight.value = highlight.value === code ? null : code
     </aside>
 
     <div class="viewer-column">
-      <section class="surface info-bar" aria-label="解译信息与显示控制">
-        <el-alert v-if="error" :title="error" type="error" :closable="false" />
-        <div class="info-bar-top">
-          <div class="info-identity">
-            <div class="info-line">
-              <h2 class="panel-title">当前解译信息</h2>
-              <dl v-if="selection" class="inline-meta">
-                <div><dt>箱号</dt><dd>{{ selection.analysis.box_code }}</dd></div>
-                <div><dt>扫描深度</dt><dd>{{ interval(selection.analysis.depth_from, selection.analysis.depth_to) }}</dd></div>
-                <div><dt>解译版本</dt><dd>{{ selection.analysis.analysis_version }}</dd></div>
-              </dl>
-              <p v-else class="muted">暂无解译信息</p>
-            </div>
-            <details v-if="selection" class="advanced-options info-details"><summary>扫描详细信息</summary>
-              <dl class="inline-meta">
-                <div><dt>图像尺寸</dt><dd>{{ selection.analysis.image_width }} × {{ selection.analysis.image_height }}</dd></div>
-                <div><dt>岩心像元数</dt><dd>{{ number(selection.analysis.core_pixels) }}</dd></div>
-                <div><dt>未定类像元数</dt><dd>{{ number(selection.analysis.unclassified_pixels) }}</dd></div>
-              </dl>
-            </details>
-          </div>
-          <div class="info-highlight">
-            <h2 class="panel-title">矿物分布控制</h2>
-            <el-select :model-value="highlight ?? 'all'" :disabled="!rasterState" size="small" aria-label="高亮矿物"
-              @change="value => highlight = value === 'all' ? null : value">
-              <el-option label="全部矿物" value="all" />
-              <el-option v-for="entry in rasterState?.meta.classes" :key="entry.code" :label="entry.name" :value="entry.code">
-                <i class="swatch" :style="{ background: rgb(entry.rgb) }"></i> {{ entry.name }}
-              </el-option>
-            </el-select>
-          </div>
-        </div>
-      </section>
-
+      <el-alert v-if="error" :title="error" type="error" :closable="false" />
       <RasterViewer v-if="rasterState" :key="selected" :meta="rasterState.meta"
         :matrix="rasterState.matrix" :highlight="highlight" :region="roiRegion"
-        @highlight="choose" @pixel="pixel = $event" @region="roiRegion = $event" />
+        @highlight="choose" @update:highlight="value => highlight = value"
+        @pixel="pixel = $event" @region="roiRegion = $event" />
       <div v-else class="surface viewer-empty" v-loading="detailLoading || listLoading">
         <el-empty v-if="!detailLoading && !listLoading" :description="rasterError || '没有可展示的解译图像'" />
       </div>

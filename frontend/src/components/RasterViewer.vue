@@ -5,7 +5,7 @@ import { api } from '../api'
 import { rgb } from '../format'
 
 const props = defineProps({ meta: Object, matrix: Object, highlight: Number, region: Object })
-const emit = defineEmits(['pixel', 'highlight', 'region'])
+const emit = defineEmits(['pixel', 'highlight', 'region', 'update:highlight'])
 const viewer = ref(null)
 const layers = reactive({
   rgb: { zoom: 1, x: 0, y: 0 },
@@ -387,14 +387,15 @@ onUnmounted(() => {
           :key="value" type="button" :disabled="value !== 'classification' && !meta.rgb"
           :class="{ selected: mode === value }" :aria-pressed="mode === value" @click="mode = value">{{ label }}</button>
       </div>
-      <div class="tool-group">
-        <el-button text :icon="ZoomIn" @click="zoom(1.25)">放大</el-button>
-        <el-button text :icon="ZoomOut" @click="zoom(0.8)">缩小</el-button>
-        <el-button text :icon="RefreshLeft" @click="reset">复位</el-button>
-        <el-button text :icon="FullScreen" @click="toggleFullscreen">{{ fullscreen ? '退出全屏' : '全屏' }}</el-button>
-        <el-button text :icon="Link" :disabled="!meta.aligned" :type="linked ? 'primary' : 'default'"
-          :title="meta.aligned ? '同步两幅图的浏览与像元位置' : 'RGB 与分类图的像元配准待确认'"
-          @click="linked = !linked">联动</el-button>
+      <div class="highlight-control">
+        <span class="toolbar-label">矿物分布控制</span>
+        <el-select :model-value="highlight ?? 'all'" size="small" aria-label="高亮矿物"
+          @change="value => emit('update:highlight', value === 'all' ? null : value)">
+          <el-option label="全部矿物" value="all" />
+          <el-option v-for="entry in meta.classes" :key="entry.code" :label="entry.name" :value="entry.code">
+            <i class="swatch" :style="{ background: rgb(entry.rgb) }"></i> {{ entry.name }}
+          </el-option>
+        </el-select>
       </div>
     </div>
     <div class="viewer-toolbar roi-toolbar">
@@ -407,6 +408,15 @@ onUnmounted(() => {
         <el-button v-if="tool === 'polygon'" size="small" :disabled="!vertices.length" @click="undoVertex">撤销顶点</el-button>
         <el-button size="small" :disabled="!canComplete" @click="completeRegion">完成选区</el-button>
         <el-button size="small" :disabled="!vertices.length && !region" @click="clearRegion">清除选区</el-button>
+      </div>
+      <div class="tool-group zoom-group">
+        <el-button text :icon="ZoomIn" @click="zoom(1.25)">放大</el-button>
+        <el-button text :icon="ZoomOut" @click="zoom(0.8)">缩小</el-button>
+        <el-button text :icon="RefreshLeft" @click="reset">复位</el-button>
+        <el-button text :icon="FullScreen" @click="toggleFullscreen">{{ fullscreen ? '退出全屏' : '全屏' }}</el-button>
+        <el-button text :icon="Link" :disabled="!meta.aligned" :type="linked ? 'primary' : 'default'"
+          :title="meta.aligned ? '同步两幅图的浏览与像元位置' : 'RGB 与分类图的像元配准待确认'"
+          @click="linked = !linked">联动</el-button>
       </div>
     </div>
     <el-alert v-if="imageError" :title="imageError" type="warning" :closable="false" />
