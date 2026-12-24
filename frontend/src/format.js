@@ -3,6 +3,14 @@ export function percent(value) {
   return value == null ? '—' : Number(value).toFixed(2) + '%'
 }
 export const interval = (start, end) => number(start) + '–' + number(end) + ' m'
+export function formatBytes(value) {
+  if (value == null || !Number.isFinite(Number(value))) return '—'
+  const n = Number(value)
+  if (n < 1024) return `${n} B`
+  if (n < 1024 ** 2) return `${(n / 1024).toFixed(1)} KB`
+  if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(2)} MB`
+  return `${(n / 1024 ** 3).toFixed(2)} GB`
+}
 export const rgb = (color) => color ? 'rgb(' + color.join(', ') + ')' : 'transparent'
 
 const recordKeys = ['box_code', 'depth_from', 'depth_to', 'mineral_id', 'min_area_pct']
