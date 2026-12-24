@@ -1,43 +1,125 @@
-<script setup>
-import { nextTick, onMounted, onUnmounted, ref } from 'vue'
+<script>
 import { api, decodeMatrix } from '../../api'
+
+const MAX_CACHE = 40
+const metaCache = new Map()
+const bitmapCache = new Map()
+const matrixPending = new Map()
+
+function setLru(map, key, value) {
+  if (map.has(key)) map.delete(key)
+  map.set(key, value)
+  while (map.size > MAX_CACHE) {
+    map.delete(map.keys().next().value)
+  }
+}
+
+function getLru(map, key) {
+  if (!map.has(key)) return undefined
+  const value = map.get(key)
+  map.delete(key)
+  map.set(key, value)
+  return value
+}
+
+function fetchMeta(id) {
+  const cached = getLru(metaCache, id)
+  if (cached) return cached
+  const promise = api.raster(id).catch((err) => {
+    metaCache.delete(id)
+    throw err
+  })
+  setLru(metaCache, id, promise)
+  return promise
+}
+
+function fetchBitmap(id, metadata) {
+  const cached = getLru(bitmapCache, id)
+  if (cached) return Promise.resolve(cached)
+  if (matrixPending.has(id)) return matrixPending.get(id)
+  const promise = api.matrix(id).then((bytes) => {
+    const values = decodeMatrix(bytes, metadata)
+    const data = new Uint8ClampedArray(metadata.width * metadata.height * 4)
+    const palette = new Map(metadata.classes.map((entry) => [entry.code, [...entry.rgb, 255]]))
+    for (let i = 0; i < values.length; i++) {
+      const rgba = palette.get(values[i])
+      if (rgba) data.set(rgba, i * 4)
+    }
+    const bitmap = { width: metadata.width, height: metadata.height, data }
+    setLru(bitmapCache, id, bitmap)
+    return bitmap
+  }).finally(() => {
+    matrixPending.delete(id)
+  })
+  matrixPending.set(id, promise)
+  return promise
+}
+</script>
+
+<script setup>
+import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 
 const props = defineProps({ id: Number, mode: String })
 const holder = ref(null)
 const canvas = ref(null)
 const meta = ref(null)
 const error = ref('')
-const controller = new AbortController()
+const visible = ref(false)
+const drawn = ref(false)
+let loadingClass = false
+let disposed = false
 let observer
 
-async function load() {
-  observer.disconnect()
+async function loadClassification() {
+  if (!meta.value || drawn.value || loadingClass || disposed) return
+  loadingClass = true
   try {
-    const [metadata, bytes] = await Promise.all([
-      api.raster(props.id, controller.signal), api.matrix(props.id, controller.signal),
-    ])
-    if (controller.signal.aborted) return
-    meta.value = metadata
-    const values = decodeMatrix(bytes, metadata)
+    const bitmap = await fetchBitmap(props.id, meta.value)
+    if (disposed) return
     await nextTick()
-    if (!canvas.value) return
+    if (disposed || !canvas.value) return
     const context = canvas.value.getContext('2d')
-    const image = context.createImageData(metadata.width, metadata.height)
-    const palette = new Map(metadata.classes.map((entry) => [entry.code, [...entry.rgb, 255]]))
-    for (let i = 0; i < values.length; i++) image.data.set(palette.get(values[i]), i * 4)
-    context.putImageData(image, 0, 0)
+    context.putImageData(new ImageData(bitmap.data, bitmap.width, bitmap.height), 0, 0)
+    drawn.value = true
   } catch (e) {
-    if (!controller.signal.aborted) error.value = e.message
+    if (!disposed) error.value = e.message
+  } finally {
+    loadingClass = false
   }
 }
+
+async function loadMeta() {
+  if (visible.value || disposed) return
+  visible.value = true
+  observer?.disconnect()
+  try {
+    const metadata = await fetchMeta(props.id)
+    if (disposed) return
+    meta.value = metadata
+    if (props.mode === 'classification') await loadClassification()
+  } catch (e) {
+    if (!disposed) error.value = e.message
+  }
+}
+
+watch(() => props.mode, (mode) => {
+  if (mode === 'classification' && visible.value && meta.value && !drawn.value) {
+    error.value = ''
+    loadClassification()
+  }
+})
+
 onMounted(() => {
-  // 滚动到可见区段时才读取该记录的原始栅格。
+  // 滚动到可见区段时才读取元数据，且仅在分类图模式下按需拉取矩阵。
   observer = new IntersectionObserver((entries) => {
-    if (entries.some((entry) => entry.isIntersecting)) load()
+    if (entries.some((entry) => entry.isIntersecting)) loadMeta()
   })
   observer.observe(holder.value)
 })
-onUnmounted(() => { observer?.disconnect(); controller.abort() })
+onUnmounted(() => {
+  disposed = true
+  observer?.disconnect()
+})
 </script>
 
 <template>

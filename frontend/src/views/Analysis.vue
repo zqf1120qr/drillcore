@@ -55,18 +55,58 @@ watch(comparison, (rows) => sessionStorage.setItem('drillcore.analysis.compariso
 watch(reference, (row) => sessionStorage.setItem('drillcore.analysis.reference', row?.analysis_id ?? ''))
 
 function openPicker(value) { purpose.value = value; picker.value = true }
-function add(record) {
+function add(record, { silent = false } = {}) {
   if (comparison.value.some((row) => row.analysis_id === record.analysis_id)) {
-    ElMessage.info('此记录已在对比列表中')
-  } else if (comparison.value.length >= 8) {
+    if (!silent) ElMessage.info('此记录已在对比列表中')
+    return 'exists'
+  }
+  if (comparison.value.length >= 8) {
+    if (!silent) ElMessage.warning('最多同时对比八条记录')
+    return 'full'
+  }
+  comparison.value = [...comparison.value, record]
+  if (!silent) ElMessage.success('已加入多岩心对比')
+  return 'added'
+}
+function addMany(records) {
+  let added = 0
+  let exists = 0
+  let full = 0
+  for (const record of records) {
+    const status = add(record, { silent: true })
+    if (status === 'added') added++
+    else if (status === 'exists') exists++
+    else full++
+  }
+  if (added) {
+    const note = full ? `（已达 8 条上限，其余 ${full} 条未加入）` : ''
+    ElMessage.success(`已添加 ${added} 条对比岩心${note}`)
+  } else if (full) {
     ElMessage.warning('最多同时对比八条记录')
-  } else {
-    comparison.value = [...comparison.value, record]
-    ElMessage.success('已加入多岩心对比')
+  } else if (exists) {
+    ElMessage.info('所选记录已在对比列表中')
   }
 }
+function findSimilar(record) {
+  reference.value = record
+  tab.value = 'similar'
+}
+function comparePair(pair) {
+  const unique = pair.filter((item, idx, arr) =>
+    item && arr.findIndex((other) => other.analysis_id === item.analysis_id) === idx)
+  const missing = unique.filter((item) => !comparison.value.some((row) => row.analysis_id === item.analysis_id))
+  if (missing.length > 8 - comparison.value.length) {
+    ElMessage.warning(`对比列表空位不足（当前 ${comparison.value.length}/8），请先移除部分对象`)
+    return
+  }
+  if (missing.length) {
+    comparison.value = [...comparison.value, ...missing]
+    ElMessage.success(`已将 ${missing.length} 条记录加入对比`)
+  }
+  tab.value = 'compare'
+}
 function choose(record) {
-  if (purpose.value === 'compare') record.forEach(add)
+  if (purpose.value === 'compare') addMany(record)
   else reference.value = record
   picker.value = false
 }
@@ -83,18 +123,24 @@ async function clearComparison() {
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <el-tabs v-model="tab" aria-label="数据分析">
       <el-tab-pane label="钻孔纵向分布" name="longitudinal" lazy>
-        <Longitudinal :holes="holes" :minerals="minerals" @add="add" />
+        <Longitudinal :holes="holes" :minerals="minerals" :active="tab === 'longitudinal' && !picker"
+          @add="add" @similar="findSimilar" />
       </el-tab-pane>
-      <el-tab-pane label="多岩心对比" name="compare" lazy>
+      <el-tab-pane name="compare" lazy>
+        <template #label>
+          <span class="tab-label-badge">多岩心对比<em v-if="comparison.length" class="tab-count">{{ comparison.length }}/8</em></span>
+        </template>
         <Compare :rows="comparison" @pick="openPicker('compare')" @clear="clearComparison"
-          @remove="id => comparison = comparison.filter(row => row.analysis_id !== id)" />
+          @remove="id => comparison = comparison.filter(row => row.analysis_id !== id)" @similar="findSimilar" />
       </el-tab-pane>
       <el-tab-pane label="相似岩心查询" name="similar" lazy>
-        <Similar :reference="reference" :holes="holes" :added="comparison.map(row => row.analysis_id)" @pick="openPicker('similar')" @add="add" @compare="tab = 'compare'" />
+        <Similar :reference="reference" :holes="holes" :added="comparison.map(row => row.analysis_id)"
+          @pick="openPicker('similar')" @add="add" @compare="tab = 'compare'" @compare-pair="comparePair" />
       </el-tab-pane>
     </el-tabs>
     <RecordPicker v-model="picker" :holes="holes" :title="purpose === 'compare' ? '添加对比岩心' : '选择参考岩心'"
-      :multiple="purpose === 'compare'" :excluded="purpose === 'compare' ? comparison.map(row => row.analysis_id) : []" @select="choose" />
+      :multiple="purpose === 'compare'" :excluded="purpose === 'compare' ? comparison.map(row => row.analysis_id) : []"
+      :current-id="purpose === 'similar' ? reference?.analysis_id : null" @select="choose" />
   </div>
 </template>
 
