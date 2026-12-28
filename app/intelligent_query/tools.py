@@ -5,7 +5,7 @@ from statistics import mean
 from typing import Literal
 
 from fastapi import HTTPException
-from pydantic import Field
+from pydantic import Field, ValidationError
 from sqlalchemy import select
 
 from app.analysis import api as analysis_api
@@ -20,7 +20,7 @@ from .llm import ModelUnavailable
 from .models import FuzzyRule
 from .schemas import Contract, Condition, ConditionGroup, Operator as Op, QueryIR, Sort
 from .sources import LocalSource, UnsupportedQuery, mineral_aliases
-from .state import apply_query, condition_edit, resolve_reference
+from .state import apply_query, condition_edit, resolve_reference, visible_refs
 
 
 def json_text(value):
@@ -190,10 +190,8 @@ class BusinessTools:
         self.last_diagnostics = {}
         self.operation = "ANSWER"
         self.references = []
-        self.executed = set()
         self.related_records = {}
         self.chart = None
-        self.changed = False
 
     def record(self, ref):
         record = self.source.get(resolve_reference(self.state, ref))
@@ -232,15 +230,15 @@ class BusinessTools:
     def search_cores(self, args):
         ir = QueryIR(conditions=args.conditions, candidate_scope=args.candidate_scope, sort=args.sort,
                      **({"limit": args.limit} if args.limit is not None else {}))
-        prior = QueryIR.model_validate(self.state["ir"]) if self.state.get("ir") else None
         within_previous = args.within_previous
         if within_previous:
             if "result_refs" not in self.state:
                 raise UnsupportedQuery("当前没有可限定的上次查询结果")
             ir.candidate_scope = self.matched_refs()
         if args.operation == "MODIFY":
-            if prior is None:
+            if not self.state.get("ir"):
                 raise UnsupportedQuery("当前没有待修改的查询")
+            prior = QueryIR.model_validate(self.state["ir"])
             def key(item):
                 return item.field, self.source._mineral_id(item.target) if item.field == "mineral_area_pct" else item.target
             previous_keys = {key(item) for item in leaves(prior.conditions)}
@@ -270,7 +268,7 @@ class BusinessTools:
         state, rows, diagnostics = apply_query(self.session, self.state, args.operation, ir)
         self.state, self.last_rows, self.last_diagnostics = state, rows, diagnostics
         self.chart = None
-        self.operation, self.changed = args.operation, True
+        self.operation = args.operation
         conditions = leaves(QueryIR.model_validate(state["ir"]).conditions)
         fuzzy = []
         for item in conditions:
@@ -323,8 +321,7 @@ class BusinessTools:
         if args.scope == "all":
             return candidate_data(self.session, QueryIR())[2]
         if args.scope == "displayed":
-            refs = self.state.get("display_refs", self.state.get("result_refs", []))
-            refs = refs[:self.state.get("visible_count")]
+            refs = visible_refs(self.state)
         elif "result_refs" not in self.state:
             raise UnsupportedQuery("此范围尚无查询结果，请指定记录或范围")
         else:
@@ -367,9 +364,11 @@ class BusinessTools:
         positions = {row["record"]["global_id"]: i for i, row in enumerate(rows, 1)}
         if args.references:
             refs = {resolve_reference(self.state, ref) for ref in args.references}
+            if not refs.issubset(positions):
+                raise UnsupportedQuery("指定记录不在当前结果范围内")
             rows = [row for row in rows if row["record"]["global_id"] in refs]
         elif args.scope == "displayed":
-            refs = set(self.state.get("display_refs", self.state.get("result_refs", []))[:self.state.get("visible_count")])
+            refs = set(visible_refs(self.state))
             rows = [row for row in rows if row["record"]["global_id"] in refs]
         preview = compact_rows(rows)
         for row in preview:
@@ -396,15 +395,16 @@ class BusinessTools:
         self.chart = {"labels": [m["name"] for m in minerals],
                       "series": [{"name": f"{r.borehole_name} · {r.attributes['box_code']} 箱",
                                   "values": [m["values"][i] for m in minerals]} for i, r in enumerate(records)]}
-        if not self.changed:
+        if self.operation == "ANSWER":
             self.last_rows = [{"record": r.model_dump(mode="json"), "matches": [
                 {"field": "mineral_area_pct", "target": m["mineral_id"], "op": "eq", "value": m["values"][i]}
                 for m in minerals]} for i, r in enumerate(records)]
             self.last_diagnostics = {"matched_count": len(records)}
         pairs = []
+        compositions = [analysis_composition(r) for r in records]
         for i, r in enumerate(records):
             for j in range(i+1, len(records)):
-                gap, reason = difference(analysis_composition(r), analysis_composition(records[j]))
+                gap, reason = difference(compositions[i], compositions[j])
                 pairs.append({"first": r.global_id, "second": records[j].global_id,
                               "difference_pct": round(gap*100, 3) if gap is not None else None, "reason": reason})
         self.chart["pairs"] = pairs
@@ -429,7 +429,7 @@ class BusinessTools:
             rows.append({"record": record.model_dump(mode="json"), "matches": [{"field": "composition",
                          "op": "composition_similar", "value": reference.global_id, "target": None, "score": item["similarity"]}],
                          "score": item["similarity"], "reason": item["reason"]})
-        if not self.changed:
+        if self.operation == "ANSWER":
             self.last_rows = rows
             self.last_diagnostics = {"matched_count": result["candidate_count"]}
         return {"reference": reference.global_id, "candidate_count": result["candidate_count"],
@@ -461,7 +461,7 @@ class BusinessTools:
         state, rows, diagnostics = apply_query(self.session, self.state, args.operation, target=args.target)
         self.state, self.last_rows, self.last_diagnostics = state, rows, diagnostics
         self.chart = None
-        self.operation, self.changed = args.operation, True
+        self.operation = args.operation
         return {"operation": args.operation, "record_count": len(rows), "ranking_preview": compact_rows(rows, ranking=True), **diagnostics}
 
     def call(self, name, raw):
@@ -469,14 +469,12 @@ class BusinessTools:
             return {"error": "未知或不允许的业务工具"}
         try:
             args = TOOLS[name][0].model_validate(raw)
-            result = getattr(self, name)(args)
-            self.executed.add(name)
-            return result
+            return getattr(self, name)(args)
         except AnalysisUnavailable as exc:
-            return {"error": str(exc), "analysis": exc.summary}
+            return {"unavailable": str(exc), "analysis": exc.summary}
         except HTTPException as exc:
+            if exc.status_code >= 500:
+                raise ModelUnavailable("业务分析服务暂时不可用") from exc
             return {"error": str(exc.detail)}
-        except ValueError as exc:
+        except (ValidationError, UnsupportedQuery) as exc:
             return {"error": str(exc)[:600]}
-        except ModelUnavailable as exc:
-            return {"error": str(exc)[:300]}

@@ -64,11 +64,14 @@ def run(session_id, query, operation=None, ir=None, target=None, visible_count=N
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
     except ModelUnavailable as exc:
-        raise HTTPException(503, "本地模型服务暂时不可用，原查询状态已保留，请稍后重试。") from exc
+        detail = "模型调用超时" if "超时" in str(exc) else str(exc)[:160]
+        raise HTTPException(503, f"{detail}，原查询状态已保留，请稍后重试。") from exc
     except ModelOutputError as exc:
         raise HTTPException(502, f"查询未完成，原状态已保留。{str(exc)[:160]}") from exc
     except SQLAlchemyError as exc:
         raise HTTPException(503, "智能查询数据库暂不可用，请稍后重试。") from exc
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        raise HTTPException(500, "查询数据处理失败，原查询状态已保留。") from exc
 
 
 @router.post("/execute")

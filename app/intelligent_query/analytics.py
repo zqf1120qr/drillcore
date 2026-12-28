@@ -9,10 +9,7 @@ from .schemas import Operator as Op
 
 
 def composition(record):
-    values = defaultdict(float)
-    for row in record.attributes["minerals"]:
-        values[row["mineral_id"]] += float(row["area_pct"])
-    return dict(values)
+    return {row["mineral_id"]: float(row["area_pct"]) for row in record.attributes["minerals"]}
 
 
 def analysis_composition(record):

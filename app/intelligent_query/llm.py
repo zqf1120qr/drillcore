@@ -29,7 +29,11 @@ def chat(messages, schema, timeout):
         if result.get("done_reason") == "length":
             raise ModelOutputError("模型输出不完整")
         return json.loads(result["message"]["content"])
+    except TimeoutError as exc:
+        raise ModelUnavailable(f"Ollama {config.LLM_MODEL} 调用超时") from exc
     except OSError as exc:
         raise ModelUnavailable(f"Ollama {config.LLM_MODEL} 调用失败：{exc}") from exc
+    except ModelOutputError:
+        raise
     except (ValueError, KeyError, TypeError) as exc:
         raise ModelOutputError(f"Ollama {config.LLM_MODEL} 输出解析失败：{exc}") from exc

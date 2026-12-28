@@ -1,5 +1,4 @@
 import json
-from copy import deepcopy
 from uuid import uuid4
 
 from sqlalchemy import func, select
@@ -25,7 +24,7 @@ def get_session(session, session_id=None):
 
 
 def snapshot(state):
-    return {key: deepcopy(state[key]) for key in
+    return {key: state[key] for key in
             ("ir", "result_refs", "matched_refs", "selected", "results", "display_refs", "display_rows", "visible_count", "diagnostics")
             if key in state}
 
@@ -90,13 +89,18 @@ def condition_edit(group, predicate, transform):
     return ConditionGroup(logic=group.logic, items=items)
 
 
-def resolve_reference(state, reference):
+def visible_refs(state):
     refs = state.get("display_refs", state.get("result_refs", []))
+    return refs[:state.get("visible_count")]
+
+
+def resolve_reference(state, reference):
     if reference == "selected":
         if state.get("selected"):
             return state["selected"]
         raise UnsupportedQuery("当前未选定岩心，请指定结果序号或记录 ID")
     if isinstance(reference, str) and reference.startswith("@"):
+        refs = visible_refs(state)
         ordinal = reference[1:]
         if ordinal.isdecimal() and 1 <= int(ordinal) <= len(refs):
             return refs[int(ordinal) - 1]
@@ -106,11 +110,9 @@ def resolve_reference(state, reference):
 
 def apply_query(session, state, operation, ir=None, target=None):
     """执行已校验的查询指令，只有操作完成才生成新的有效状态。"""
-    next_state = deepcopy(state)
     history = list(state.get("undo", []))
     source = LocalSource(session)
-    prior = QueryIR.model_validate(state["ir"]) if state.get("ir") else None
-    diagnostics = {}
+    prior = QueryIR.model_validate(state["ir"]) if operation in ("ADD", "REMOVE") and state.get("ir") else None
     if operation == "UNDO":
         if not history:
             raise UnsupportedQuery("当前没有可撤销的查询条件")
@@ -123,7 +125,7 @@ def apply_query(session, state, operation, ir=None, target=None):
         record = source.get(identifier)
         if record is None:
             raise UnsupportedQuery("指定的岩心记录不存在")
-        next_state.update(selected=identifier, undo=[*history, snapshot(state)])
+        next_state = {**state, "selected": identifier, "undo": [*history, snapshot(state)]}
         return next_state, [{"record": record.model_dump(mode="json"), "matches": []}], {}
     if operation == "ADD":
         if prior is None or ir is None:
@@ -164,24 +166,22 @@ def apply_query(session, state, operation, ir=None, target=None):
     for item in leaves(ir.conditions):
         if item.op == Op.COMPOSITION:
             item.value = resolve_reference(state, item.value)
+    diagnostics = {}
     results = execute(session, ir, diagnostics)
     # 完整匹配只保存有序 ID，查询上限只影响返回行。
     matched = diagnostics.pop("matched_refs")
-    next_state.update(ir=ir.model_dump(mode="json"), results=results,
-                      result_refs=matched[:ir.limit],
-                      selected=None, diagnostics=diagnostics, undo=[*history, snapshot(state)])
+    next_state = {"ir": ir.model_dump(mode="json"), "results": results,
+                  "result_refs": matched[:ir.limit], "selected": None,
+                  "diagnostics": diagnostics, "undo": [*history, snapshot(state)]}
     if len(matched) > len(results):
         next_state["matched_refs"] = matched
-    else:
-        next_state.pop("matched_refs", None)
-    next_state.pop("pending", None)
     return next_state, results, diagnostics
 
 
 def process(session, row, query, operation=None, ir=None, target=None, visible_count=None):
     # 自然语言和 /refine 共用确定性查询执行和事务提交。
     from .agent import run_agent
-    before = deepcopy(row.current_state)
+    before = row.current_state
     response = {"session_id": row.session_id, "status": "ok", "answer": "", "results": [],
                 "suggested_questions": [], "clarification": None, "operation": operation, "references": []}
     if operation is None:
@@ -190,6 +190,8 @@ def process(session, row, query, operation=None, ir=None, target=None, visible_c
     else:
         try:
             state, results, diagnostics = apply_query(session, before, operation, ir, target)
+            if operation in ("NEW", "ADD", "MODIFY", "REMOVE") and not results:
+                response["status"] = "no_results"
             response.update(results=results, matched_count=diagnostics.get("matched_count", len(results)),
                             display_limit=5,
                             analysis_summaries=diagnostics.get("analyses", []),
@@ -200,15 +202,16 @@ def process(session, row, query, operation=None, ir=None, target=None, visible_c
             response.update(status="error", answer=str(exc))
     if response["results"]:
         state["visible_count"] = min(len(response["results"]), response.get("display_limit") or len(response["results"]))
-        state["display_refs"] = [item["record"]["global_id"] for item in response["results"]]
-        if response["results"] != state.get("results", []):
-            state["display_rows"] = deepcopy(response["results"])
-        else:
+        if response["results"] == state.get("results", []):
+            state.pop("display_refs", None)
             state.pop("display_rows", None)
-    elif response.get("operation") == "RESET" and response["status"] == "ok":
-        state.pop("display_refs", None)
+        else:
+            state["display_refs"] = [item["record"]["global_id"] for item in response["results"]]
+            state["display_rows"] = response["results"]
+    elif response["operation"] != "ANSWER" and response["status"] != "error":
+        state["display_refs"] = []
         state.pop("display_rows", None)
-        state.pop("visible_count", None)
+        state["visible_count"] = 0
     title = response.pop("title", None)
     if row.title is None and not session.scalar(select(QueryTurn.turn_id).where(QueryTurn.session_id == row.session_id).limit(1)):
         row.title = (title.strip()[:80] if title and title.strip() else query.strip().replace("\n", " ")[:36])

@@ -175,8 +175,7 @@ async function send(text = input.value) {
       session_id: sessionId.value, text, visible_count: lastTable ? visibleRows(lastTable).length : null,
     })
     sessionId.value = response.session_id
-    turns.value[turns.value.length - 1].turn_id = response.turn_id
-    turns.value[turns.value.length - 1].response = response
+    turns.value[turns.value.length - 1] = { user_input: text, turn_id: response.turn_id, response }
     if (route.name === 'query' && route.query.session !== response.session_id) {
       await router.replace({ name: 'query', query: { session: response.session_id } })
     }
@@ -219,9 +218,12 @@ async function undoTurn() {
   }
 }
 
+function sortedMinerals(row) {
+  return [...row.record.attributes.minerals].sort((a, b) => b.area_pct - a.area_pct)
+}
+
 function mineralText(row) {
-  const stats = row.record.attributes.minerals
-  return [...stats].filter(s => s.pixel_count > 0).sort((a, b) => b.area_pct - a.area_pct)
+  return sortedMinerals(row).filter(s => s.pixel_count > 0)
     .slice(0, 3).map(s => s.mineral_name + ' ' + Number(s.area_pct).toFixed(2) + '%').join('；') || '无检出统计'
 }
 
@@ -229,8 +231,11 @@ function mineralValue(row, id) {
   const value = row.mineral_values?.[id]
   return value == null ? '未知' : Number(value).toFixed(2) + '%'
 }
-function metricValue(row, column) {
-  const metric = row.analysis_metrics?.find(item => item.operator === column.id)
+function similarityValue(row) {
+  const score = row.matches.find(match => match.op === 'composition_similar')?.score
+  return score == null ? '未知' : (100 * score).toFixed(1) + '%'
+}
+function metricValue(metric, column) {
   if (metric?.value == null) return '未知'
   return column.unit === '%' ? (100 * metric.value).toFixed(2) + '%' : metric.value + ' ' + column.unit
 }
@@ -333,7 +338,7 @@ watch(() => route.query.session, id => {
                   <div class="query-detail">
                     <img v-if="images[row.record.record_id]" :src="images[row.record.record_id]" alt="矿物叠加岩心图像" loading="lazy">
                     <div>
-                      <div v-for="stat in [...row.record.attributes.minerals].sort((a,b) => b.area_pct-a.area_pct).slice(0, 6)"
+                      <div v-for="stat in sortedMinerals(row).slice(0, 6)"
                         :key="stat.mineral_id" class="mineral-bar">
                         <span>{{ stat.mineral_name }}</span><div><i :style="{ width: stat.area_pct + '%' }"></i></div>
                         <span>{{ Number(stat.area_pct).toFixed(2) }}%</span>
@@ -360,15 +365,14 @@ watch(() => route.query.session, id => {
               </el-table-column>
               <el-table-column v-if="turn.response.show_composition" label="组成相似度" min-width="115">
                 <template #default="{ row }">
-                  {{ row.matches.find(m => m.op === 'composition_similar')?.score == null ? '未知'
-                    : (100 * row.matches.find(m => m.op === 'composition_similar').score).toFixed(1) + '%' }}
+                  {{ similarityValue(row) }}
                 </template>
               </el-table-column>
               <el-table-column v-for="column in turn.response.analysis_columns || []" :key="column.id"
                 :label="column.label" min-width="150">
                 <template #default="{ row }">
-                  <strong>{{ metricValue(row, column) }}</strong>
-                  <div class="muted">{{ row.analysis_metrics?.find(item => item.operator === column.id)?.detail }}</div>
+                  <strong>{{ metricValue(row.metrics[column.id], column) }}</strong>
+                  <div class="muted">{{ row.metrics[column.id]?.detail }}</div>
                 </template>
               </el-table-column>
               <el-table-column v-if="!turn.response.mineral_columns?.length && !turn.response.show_mineral_count && !turn.response.show_composition && !turn.response.analysis_columns?.length"

@@ -35,7 +35,8 @@ def numeric_value(source, record, condition):
         target = source._mineral_id(condition.target)
         return composition(record).get(target)
     if field == "mineral_count":
-        return sum(value > 0 for value in composition(record).values()) if composition(record) else None
+        stats = record.attributes["minerals"]
+        return sum(row["pixel_count"] > 0 for row in stats) if stats else None
     if field == "depth":
         return sum(record.depth) / 2
     value = record.attributes.get(field)
@@ -272,8 +273,8 @@ def execute(session, ir: QueryIR, diagnostics=None):
                                                 if record.record_id in values]})
     # 缺省按匹配度；显式排序中的缺失值始终排在最后。
     output.sort(key=lambda row: (-row["score"], int(row["record"]["record_id"])))
+    records_by_id = {record.record_id: record for record in records}
     for order in reversed(ir.sort):
-        records_by_id = {record.record_id: record for record in records}
         def key(row):
             record = records_by_id[row["record"]["record_id"]]
             if order.field == "score":
@@ -281,9 +282,15 @@ def execute(session, ir: QueryIR, diagnostics=None):
             if FIELDS[order.field].data_type == "string":
                 return record.attributes.get(order.field)
             return numeric_value(source, record, order)
-        known = [row for row in output if key(row) is not None]
-        unknown = [row for row in output if key(row) is None]
-        output = sorted(known, key=key, reverse=order.order == "desc") + unknown
+        known, unknown = [], []
+        for row in output:
+            value = key(row)
+            if value is None:
+                unknown.append(row)
+            else:
+                known.append((value, row))
+        known.sort(key=lambda pair: pair[0], reverse=order.order == "desc")
+        output = [row for _, row in known] + unknown
     if diagnostics is not None:
         diagnostics["matched_count"] = len(output)
         diagnostics["matched_refs"] = [row["record"]["global_id"] for row in output]
