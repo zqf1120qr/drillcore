@@ -25,6 +25,7 @@ router = APIRouter(prefix="/api/query", tags=["智能查询"])
 class ExecuteRequest(BaseModel):
     session_id: str | None = None
     text: str = Field(min_length=1, max_length=2000)
+    visible_count: int | None = Field(default=None, ge=0, le=1000)
 
 
 class RefineRequest(BaseModel):
@@ -54,12 +55,12 @@ def history_payload(session, session_id):
     return {"session_id": session_id, "turns": payload}
 
 
-def run(session_id, query, operation=None, ir=None, target=None):
+def run(session_id, query, operation=None, ir=None, target=None, visible_count=None):
     try:
         with SessionLocal.begin() as session:
             config.ensure_local_database(session)
             row = get_session(session, session_id)
-            return process(session, row, query, operation, ir, target)
+            return process(session, row, query, operation, ir, target, visible_count)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
     except ModelUnavailable as exc:
@@ -74,7 +75,7 @@ def run(session_id, query, operation=None, ir=None, target=None):
 def execute(request: ExecuteRequest):
     if not request.text.strip():
         raise HTTPException(422, "请输入查询内容")
-    return run(request.session_id, request.text)
+    return run(request.session_id, request.text, visible_count=request.visible_count)
 
 
 @router.post("/refine")

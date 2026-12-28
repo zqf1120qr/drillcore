@@ -170,7 +170,10 @@ async function send(text = input.value) {
   turns.value.push({ user_input: text, response: null })
   await scrollToEnd()
   try {
-    const response = await request('/execute', 'POST', { session_id: sessionId.value, text })
+    const lastTable = turns.value.findLast(turn => turn.response?.results?.length)
+    const response = await request('/execute', 'POST', {
+      session_id: sessionId.value, text, visible_count: lastTable ? visibleRows(lastTable).length : null,
+    })
     sessionId.value = response.session_id
     turns.value[turns.value.length - 1].turn_id = response.turn_id
     turns.value[turns.value.length - 1].response = response

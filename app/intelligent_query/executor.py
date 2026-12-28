@@ -197,7 +197,7 @@ def execute(session, ir: QueryIR, diagnostics=None):
               for i, item in enumerate(hard)}
     analytics, cache = {}, {}
     if diagnostics is not None:
-        diagnostics.update(candidate_count=len(records), matched_count=0, analyses=[])
+        diagnostics.update(candidate_count=len(records), matched_count=0, matched_refs=[], analyses=[])
     if not records:
         return []
     for item in conditions:
@@ -286,4 +286,5 @@ def execute(session, ir: QueryIR, diagnostics=None):
         output = sorted(known, key=key, reverse=order.order == "desc") + unknown
     if diagnostics is not None:
         diagnostics["matched_count"] = len(output)
+        diagnostics["matched_refs"] = [row["record"]["global_id"] for row in output]
     return output[:ir.limit]

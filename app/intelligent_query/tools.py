@@ -1,4 +1,5 @@
 import json
+from copy import deepcopy
 from collections import defaultdict
 from statistics import mean
 from typing import Literal
@@ -12,8 +13,8 @@ from app.analysis.composition import difference
 from app.data_management import repository
 from . import config
 from .analytics import analysis_composition
-from .executor import AnalysisUnavailable, candidate_data, leaves
-from .fields import AREA_BASIS, DEPTH_BASIS, ANALYSIS_CAPABILITIES
+from .executor import AnalysisUnavailable, candidate_data, execute, leaves
+from .fields import AREA_BASIS, DEPTH_BASIS, ANALYSIS_CAPABILITIES, FIELDS
 from .knowledge import retrieve
 from .llm import ModelUnavailable
 from .models import FuzzyRule
@@ -45,9 +46,13 @@ class Borehole(Contract):
     record: str | int | None = None
 
 
-class Scope(Contract):
-    scope: Literal["current", "displayed", "all"] = "current"
+class ResultScope(Contract):
+    scope: Literal["current", "returned", "displayed"] = "current"
     references: list[str] = Field(default_factory=list, max_length=1000)
+
+
+class Scope(ResultScope):
+    scope: Literal["current", "returned", "displayed", "all"] = "current"
 
 
 class Comparison(Contract):
@@ -88,12 +93,12 @@ class Control(Contract):
 
 # 工具名、说明与参数契约来自同一注册表。
 TOOLS = {
-    "search_cores": (Search, "检索本地岩心，直接传 conditions 条件组，后端生成 IR。NEW 新查询/ADD 追加条件/MODIFY 修改指定条件；within_previous=true 限定上次完整结果；MODIFY+replace_soft=true 替换旧软分析角度。组成分析也用此工具。"),
+    "search_cores": (Search, "检索本地岩心，直接传 conditions 条件组，后端生成 IR。NEW 新查询/ADD 追加条件/MODIFY 修改指定条件；within_previous=true 限定上次全部匹配；MODIFY+replace_soft=true 替换旧软分析角度。组成分析也用此工具。"),
     "read_core": (Record, "读取一条岩心的真实属性与各矿物统计、关联钻孔 ID。reference 使用 @序号、local:analysis:ID 或 selected。"),
     "read_borehole": (Borehole, "读取真实钻孔属性、地区位置是否登记及关联记录。提供 borehole(准确孔名、孔号或 ID) 或 record(岩心引用)。"),
     "capabilities": (Contract, "查看完整字段、可用算子、限制与实际矿物/钻孔字典。"),
-    "result_details": (Scope, "读取最近查询真实排序、匹配指标和分析依据；用于解释为什么某条排名靠前。可通过 references 指定引用。"),
-    "summarize": (Scope, "统计选定范围所有岩心数量、钻孔分组、扫描深度和各矿物检出数、面积均值/极值、共同检出矿物。current=最近查询完整结果，displayed=最近表格，references=指定引用。"),
+    "result_details": (ResultScope, "读取最近查询的排序、匹配指标和分析依据，可指定引用或范围。"),
+    "summarize": (Scope, "统计选定范围所有岩心数量、钻孔分组、扫描深度和各矿物检出数、面积均值/极值、共同检出矿物。current=全部匹配，returned=查询限制内结果，displayed=最近表格可见行，references=指定引用。"),
     "compare_cores": (Comparison, "比较2至8条岩心组成，返回各矿物真实占比及每对 Bray-Curtis 差异率；@序号可引用上表；可明确 mineral_targets 作为对比表重点矿物。"),
     "similar_cores": (Similarity, "复用组成相似分析，在指定候选范围内查找与参考岩心相似的其他岩心，可指定钻孔与深度。"),
     "longitudinal": (Longitudinal, "查某孔的真实纵向扫描分布、缺口与相邻组成变化。指定 borehole 或 record。"),
@@ -110,6 +115,34 @@ def definitions():
             for name, (contract, description) in TOOLS.items()}
 
 
+def argument_schema(minerals):
+    # 将搜索条件约束下推到模型，其他工具仍按各自的参数模型验证。
+    search = Search.model_json_schema()
+    definitions = search.pop("$defs")
+    condition = definitions["Condition"]
+    # 由字段注册表生成算子组合，深度区间和单端点使用不同的契约。
+    alternatives = []
+    for name, spec in FIELDS.items():
+        field = deepcopy(condition)
+        field["properties"]["field"] = {"const": name}
+        field["properties"]["op"] = {"enum": [op.value for op in spec.operators]}
+        if name == "mineral_area_pct":
+            field["properties"]["target"] = {"type": "string", "enum": list(minerals)}
+            field["required"].append("target")
+        else:
+            field["properties"].pop("target")
+        if spec.executable == spec.operators:
+            field["required"].append("value")
+        if spec.data_type == "interval":
+            field["properties"]["value"] = {"anyOf": [{"type": "number"}, {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}]}
+        alternatives.append(field)
+    definitions["Condition"] = {"anyOf": alternatives}
+    # 每个工具只接受自己的参数，避免跨工具参数混入。
+    arguments = [search if name == "search_cores" else contract.model_json_schema()
+                 for name, (contract, _) in TOOLS.items()]
+    return {"$defs": definitions, "properties": {"tool": {"enum": [*TOOLS, None]}, "arguments": {"anyOf": arguments}}}
+
+
 def compact_record(record):
     a = record["attributes"]
     return {"id": record["global_id"], "borehole_id": record["borehole_id"], "borehole_code": record["borehole_code"],
@@ -121,27 +154,31 @@ def compact_record(record):
             "detected_minerals": [m["mineral_name"] for m in a["minerals"] if m["pixel_count"] > 0]}
 
 
-def compact_rows(rows):
+def compact_rows(rows, ranking=False):
+    """排名预览只发送相关指标，详情工具可读取完整矿物统计。"""
     output = []
     for i, row in enumerate(rows[:config.AGENT_RESULT_ROWS], 1):
-        record = compact_record(row["record"])
+        source = row["record"]
+        if ranking:
+            record = {"id": source["global_id"], "borehole": source["borehole_name"],
+                      "box": source["attributes"]["box_code"], "depth_m": source["depth"]}
+            targets = {match.get("target") for match in row.get("matches", [])}
+            record["mineral_area_pct"] = {stat["mineral_name"]: float(stat["area_pct"])
+                                          for stat in source["attributes"]["minerals"] if stat["mineral_id"] in targets}
+        else:
+            record = compact_record(source)
         record["ordinal"] = i
-        if row.get("matches"):
+        if not ranking and row.get("matches"):
             record["matches"] = [{"field": m["field"], "target": m.get("target"), "op": m["op"],
                                   "actual_value": m.get("value"), "relative_rank_score": round(m["score"], 4)
                                   if m.get("score") is not None else None} for m in row["matches"]]
         for metric in row.get("analysis_metrics", []):
             key = metric["label"]
             value = round(metric["value"] * 100, 3) if metric["unit"] == "%" else metric["value"]
-            record.setdefault("analysis_metrics", []).append({"name": key, "value": value, "unit": metric["unit"]})
+            record.setdefault("analysis_metrics", []).append({"name": key, "value": value, "unit": metric["unit"],
+                                                              "detail": metric["detail"]})
         output.append(record)
     return output
-
-
-def ranking_preview(rows):
-    # 排名预览只提供定位信息，详细数值由表格和按需读取工具提供。
-    return [{"id": record["global_id"], "borehole": record["borehole_name"],
-             "box": record["attributes"]["box_code"]} for record in (row["record"] for row in rows[:config.AGENT_RESULT_ROWS])]
 
 
 class BusinessTools:
@@ -182,6 +219,16 @@ class BusinessTools:
                 "minerals": [{"id": m.mineral_id, "name": m.mineral_name, "aliases": mineral_aliases(m)}
                              for m in repository.list_minerals(self.session)]}
 
+    def matched_refs(self):
+        # 早期会话只记录了截断后的引用，按保存的 IR 补齐完整集合。
+        returned = self.state.get("result_refs", [])
+        count = self.state.get("diagnostics", {}).get("matched_count")
+        if "matched_refs" not in self.state and self.state.get("ir") and (count is None or count > len(returned)):
+            diagnostics = {}
+            execute(self.session, QueryIR.model_validate(self.state["ir"]), diagnostics)
+            self.state["matched_refs"] = diagnostics["matched_refs"]
+        return self.state.get("matched_refs", returned)
+
     def search_cores(self, args):
         ir = QueryIR(conditions=args.conditions, candidate_scope=args.candidate_scope, sort=args.sort,
                      **({"limit": args.limit} if args.limit is not None else {}))
@@ -190,7 +237,7 @@ class BusinessTools:
         if within_previous:
             if "result_refs" not in self.state:
                 raise UnsupportedQuery("当前没有可限定的上次查询结果")
-            ir.candidate_scope = self.state["result_refs"]
+            ir.candidate_scope = self.matched_refs()
         if args.operation == "MODIFY":
             if prior is None:
                 raise UnsupportedQuery("当前没有待修改的查询")
@@ -239,7 +286,8 @@ class BusinessTools:
         analyses = [{"method": ANALYSIS_CAPABILITIES[Op(item["operator"])].meaning,
                      "eligible_count": item["eligible_count"], "basis": "相对排序，无固定阈值"}
                     for item in diagnostics["analyses"]]
-        return {**diagnostics, "analyses": analyses, "returned_count": len(rows), "ranking_preview": ranking_preview(rows),
+        return {**diagnostics, "analyses": analyses, "returned_count": len(rows), "ranking_preview": compact_rows(rows, ranking=True),
+                "conditions": state["ir"]["conditions"],
                 "scope": state["ir"]["candidate_scope"], "statistical_basis": AREA_BASIS,
                 "ranking": state["ir"]["sort"] or "按匹配分数降序；硬条件全部满足"}
 
@@ -274,12 +322,14 @@ class BusinessTools:
             return [self.record(ref) for ref in ids]
         if args.scope == "all":
             return candidate_data(self.session, QueryIR())[2]
-        key = "display_refs" if args.scope == "displayed" else "result_refs"
-        if key not in self.state and key == "display_refs":
-            key = "result_refs"
-        if key not in self.state:
+        if args.scope == "displayed":
+            refs = self.state.get("display_refs", self.state.get("result_refs", []))
+            refs = refs[:self.state.get("visible_count")]
+        elif "result_refs" not in self.state:
             raise UnsupportedQuery("此范围尚无查询结果，请指定记录或范围")
-        return [self.record(ref) for ref in self.state[key]]
+        else:
+            refs = self.matched_refs() if args.scope == "current" else self.state["result_refs"]
+        return [self.record(ref) for ref in refs]
 
     def summarize(self, args):
         records = self.scoped_records(args)
@@ -306,16 +356,20 @@ class BusinessTools:
                 "basis": AREA_BASIS + " 均值只对有统计行的岩心作算术平均，非加权整体面积。"}
 
     def result_details(self, args):
-        if args.scope == "all":
-            raise UnsupportedQuery("排序依据仅存在于已执行的查询结果")
+        if not self.state.get("ir") and not self.state.get("display_rows"):
+            raise UnsupportedQuery("当前没有可解释的查询结果")
         use_display = args.scope == "displayed" or any(ref.startswith("@") for ref in args.references)
         rows = self.state.get("display_rows", self.state.get("results", [])) if use_display else self.state.get("results", [])
+        if not use_display and args.scope == "current" and len(self.matched_refs()) > len(rows):
+            # 只有需要超出查询上限的排名详情时才补算完整指标。
+            ir = QueryIR.model_validate(self.state["ir"])
+            rows = execute(self.session, ir.model_copy(update={"limit": len(self.matched_refs())}))
         positions = {row["record"]["global_id"]: i for i, row in enumerate(rows, 1)}
         if args.references:
             refs = {resolve_reference(self.state, ref) for ref in args.references}
             rows = [row for row in rows if row["record"]["global_id"] in refs]
         elif args.scope == "displayed":
-            refs = set(self.state.get("display_refs", self.state.get("result_refs", [])))
+            refs = set(self.state.get("display_refs", self.state.get("result_refs", []))[:self.state.get("visible_count")])
             rows = [row for row in rows if row["record"]["global_id"] in refs]
         preview = compact_rows(rows)
         for row in preview:
@@ -354,8 +408,15 @@ class BusinessTools:
                 pairs.append({"first": r.global_id, "second": records[j].global_id,
                               "difference_pct": round(gap*100, 3) if gap is not None else None, "reason": reason})
         self.chart["pairs"] = pairs
+        focus = []
+        for mineral in minerals:
+            values = mineral["values"]
+            item = {**mineral, "unit": "%"}
+            if len(values) == 2 and None not in values:
+                item["delta_percentage_points"] = round(values[1] - values[0], 3)
+            focus.append(item)
         return {"records": [compact_record(r.model_dump(mode="json")) for r in records],
-                "focus_minerals": minerals, "pairs": pairs, "basis": AREA_BASIS}
+                "focus_minerals": focus, "pairs": pairs, "basis": AREA_BASIS}
 
     def similar_cores(self, args):
         reference = self.record(args.reference)
@@ -401,7 +462,7 @@ class BusinessTools:
         self.state, self.last_rows, self.last_diagnostics = state, rows, diagnostics
         self.chart = None
         self.operation, self.changed = args.operation, True
-        return {"operation": args.operation, "record_count": len(rows), "ranking_preview": ranking_preview(rows), **diagnostics}
+        return {"operation": args.operation, "record_count": len(rows), "ranking_preview": compact_rows(rows, ranking=True), **diagnostics}
 
     def call(self, name, raw):
         if name not in TOOLS:
