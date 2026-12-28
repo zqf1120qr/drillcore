@@ -16,8 +16,21 @@ const boreholeId = computed(() => Number(route.params.id))
 const filters = computed(() => filtersFrom(route.query))
 const fromAnalysis = computed(() => typeof route.query.back === 'string' &&
   (route.query.back === '/analysis' || route.query.back.startsWith('/analysis?')))
-const returnLink = computed(() => typeof route.query.back === 'string' &&
-  (fromAnalysis.value || route.query.back === '/' || route.query.back.startsWith('/?')) ? route.query.back : '/')
+const queryOrigin = computed(() => route.query.from === 'query' && typeof route.query.session === 'string')
+const returnLink = computed(() => queryOrigin.value
+  ? { name: 'query', query: { session: route.query.session } }
+  : typeof route.query.back === 'string' &&
+    (fromAnalysis.value || route.query.back === '/' || route.query.back.startsWith('/?')) ? route.query.back : '/')
+const analysisContext = computed(() => {
+  if (queryOrigin.value) return { from: 'query', session: route.query.session }
+  if (fromAnalysis.value) {
+    const origin = router.resolve(route.query.back).query
+    if (origin.from === 'query' && typeof origin.session === 'string') {
+      return { from: 'query', session: origin.session }
+    }
+  }
+  return {}
+})
 const borehole = ref(null)
 const minerals = ref([])
 const records = ref(null)
@@ -120,7 +133,8 @@ function selectRecord(id) {
 
 function apply(values) {
   if (JSON.stringify(values) === JSON.stringify(filters.value)) return
-  router.replace({ name: 'detail', params: route.params, query: { ...values, back: route.query.back } })
+  router.replace({ name: 'detail', params: route.params, query: { ...values, back: route.query.back,
+    from: route.query.from, session: route.query.session } })
 }
 
 watch(selected, async (id, _, cleanup) => {
@@ -205,7 +219,7 @@ function choose(code) { highlight.value = highlight.value === code ? null : code
 </script>
 
 <template>
-  <div class="breadcrumb"><RouterLink :to="returnLink">{{ fromAnalysis ? '数据分析' : '钻孔总览' }}</RouterLink><el-icon><ArrowRight /></el-icon>
+  <div class="breadcrumb"><RouterLink :to="returnLink">{{ queryOrigin ? '返回智能查询' : fromAnalysis ? '数据分析' : '钻孔总览' }}</RouterLink><el-icon><ArrowRight /></el-icon>
     <span>{{ borehole?.borehole_name ?? '钻孔详情' }}</span></div>
   <el-alert v-if="infoError" :title="infoError" type="error" :closable="false" />
   <header class="surface hole-header">
@@ -213,9 +227,9 @@ function choose(code) { highlight.value = highlight.value === code ? null : code
     <span>钻孔编号 <strong>{{ borehole?.borehole_code ?? '—' }}</strong></span>
     <span>解译记录数量 <strong>{{ number(records?.analysis_count) }}</strong> 条</span>
     <div class="analysis-actions">
-      <RouterLink :to="{ name: 'analysis', query: { tab: 'longitudinal', hole: boreholeId, segment: selected } }">查看纵向分布</RouterLink>
-      <RouterLink v-if="selected" :to="{ name: 'analysis', query: { tab: 'compare', add: selected } }">加入多岩心对比</RouterLink>
-      <RouterLink v-if="selected" :to="{ name: 'analysis', query: { tab: 'similar', reference: selected } }">查找相似岩心</RouterLink>
+      <RouterLink :to="{ name: 'analysis', query: { tab: 'longitudinal', hole: boreholeId, segment: selected, ...analysisContext } }">查看纵向分布</RouterLink>
+      <RouterLink v-if="selected" :to="{ name: 'analysis', query: { tab: 'compare', add: selected, ...analysisContext } }">加入多岩心对比</RouterLink>
+      <RouterLink v-if="selected" :to="{ name: 'analysis', query: { tab: 'similar', reference: selected, ...analysisContext } }">查找相似岩心</RouterLink>
     </div>
   </header>
 

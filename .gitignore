@@ -8,6 +8,7 @@
 .env
 .env.*
 !.env.example
+.env copy
 
 # Python缓存
 __pycache__/

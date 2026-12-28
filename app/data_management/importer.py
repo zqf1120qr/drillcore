@@ -127,6 +127,13 @@ def main() -> int:
             failed += 1
             print(f"失败 {directory.name}：{exc}", file=sys.stderr)
     print(f"导入汇总：新增 {success}，更新路径 {relocated}，跳过 {skipped}，失败 {failed}")
+    if success or relocated:
+        try:
+            from app.intelligent_query.knowledge import sync
+
+            print(f"语义索引同步：{sync()}")
+        except Exception as exc:
+            print(f"业务数据已提交，语义索引同步失败：{exc}", file=sys.stderr)
     return int(failed > 0 or not directories)
 
 

@@ -10,10 +10,12 @@ import RecordPicker from '../components/analysis/RecordPicker.vue'
 
 const route = useRoute()
 const router = useRouter()
+const queryOrigin = computed(() => route.query.from === 'query' && typeof route.query.session === 'string')
+const originContext = computed(() => queryOrigin.value ? { from: 'query', session: route.query.session } : {})
 const tabs = ['longitudinal', 'compare', 'similar']
 const tab = computed({
   get: () => tabs.includes(route.query.tab) ? route.query.tab : 'longitudinal',
-  set: (value) => router.replace({ name: 'analysis', query: { tab: value } }),
+  set: (value) => router.replace({ name: 'analysis', query: { tab: value, ...originContext.value } }),
 })
 const holes = ref([])
 const minerals = ref([])
@@ -80,6 +82,9 @@ async function clearComparison() {
 
 <template>
   <div class="analysis-page">
+    <div v-if="queryOrigin" class="breadcrumb">
+      <RouterLink :to="{ name: 'query', query: { session: route.query.session } }">返回智能查询</RouterLink>
+    </div>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <el-tabs v-model="tab" aria-label="数据分析">
       <el-tab-pane label="钻孔纵向分布" name="longitudinal" lazy>
