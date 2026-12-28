@@ -1,4 +1,5 @@
 import re
+from collections import defaultdict
 from dataclasses import asdict
 from decimal import Decimal
 from typing import Protocol, Iterable
@@ -7,7 +8,7 @@ from sqlalchemy import and_, case, false, func, not_, or_, select, text, true
 from sqlalchemy.orm import Session
 
 from app.data_management import repository
-from app.data_management.models import Analysis, Borehole, MineralStatistic
+from app.data_management.models import Analysis, Borehole, MineralStatistic, Mineral
 from .fields import AREA_BASIS, FIELDS, ANALYSIS_CAPABILITIES
 from .schemas import Condition, ConditionGroup, Operator as Op, QueryIR, RecordChange, StandardRecord
 
@@ -134,30 +135,18 @@ class LocalSource:
             raise UnsupportedQuery(f"本阶段不支持条件：{item.field}/{item.op}/{item.kind}")
         value = item.value
         if item.field == "depth":
-            if item.target is not None:
-                raise UnsupportedQuery("深度条件不接受目标实体")
             start, end = value
             if item.op == Op.OVERLAPS:
                 return and_(Analysis.depth_from < end, Analysis.depth_to > start)
             return and_(Analysis.depth_from >= start, Analysis.depth_to <= end)
         column = self._column(item.field, item.target)
-        if field.data_type == "string" and not isinstance(value, str):
-            raise UnsupportedQuery("文本字段需要字符串")
-        if field.data_type in ("integer", "number"):
-            if type(value) not in (int, float) or not Decimal(str(value)).is_finite():
-                raise UnsupportedQuery("数值字段需要有限数值")
-            if field.data_type == "integer" and type(value) != int:
-                raise UnsupportedQuery("整数字段需要整数")
-            if item.field == "mineral_area_pct" and not 0 <= value <= 100:
-                raise UnsupportedQuery("面积占比须在 0 至 100 之间")
         return {
             Op.EXACT: column.__eq__, Op.EQ: column.__eq__, Op.GT: column.__gt__,
             Op.GTE: column.__ge__, Op.LT: column.__lt__, Op.LTE: column.__le__,
         }[item.op](value)
 
-    def _record(self, row):
+    def _record(self, row, stats):
         identifier = str(row["analysis_id"])
-        stats = repository.list_statistics(self.session, int(identifier))
         properties = dict(row)
         properties["minerals"] = aggregate_minerals([dict(stat) for stat in stats])
         return StandardRecord(
@@ -179,18 +168,36 @@ class LocalSource:
             order = column.asc() if sort.order == "asc" else column.desc()
             query = query.order_by(order.nulls_last())
         ids = self.session.scalars(query.order_by(Analysis.analysis_id).limit(ir.limit)).all()
-        return [record for key in ids if (record := self.get(str(key))) is not None]
+        return self.get_many(ids)
 
     def _parse_id(self, record_id: str) -> int:
         prefix = "local:analysis:"
         value = str(record_id).removeprefix(prefix)
         if not value.isdecimal():
             raise UnsupportedQuery(f"无效的本地岩心 ID：{record_id}")
+        if len(value) > 10 or int(value) > 2147483647:
+            raise UnsupportedQuery("岩心 ID 超出有效范围")
         return int(value)
 
     def get(self, record_id):
         row = repository.get_analysis(self.session, self._parse_id(record_id))
-        return self._record(row) if row is not None else None
+        if row is None:
+            return None
+        return self._record(row, repository.list_statistics(self.session, row["analysis_id"]))
+
+    def get_many(self, ids):
+        """批量读取解译记录和矿物统计，按候选顺序返回。"""
+        if not ids:
+            return []
+        records = repository._analysis_query().where(Analysis.analysis_id.in_(ids))
+        rows = {row["analysis_id"]: row for row in self.session.execute(records).mappings()}
+        query = select(*MineralStatistic.__table__.c, Mineral.mineral_name, Mineral.english_name).join(Mineral).where(
+            MineralStatistic.analysis_id.in_(ids)
+        ).order_by(MineralStatistic.analysis_id, MineralStatistic.class_code)
+        stats = defaultdict(list)
+        for row in self.session.execute(query).mappings():
+            stats[row["analysis_id"]].append(row)
+        return [self._record(rows[key], stats[key]) for key in ids if key in rows]
 
     def iter_changed_records(self, known_ids=()):
         # 业务表无修改时间，完整读取后由内容哈希识别变化。

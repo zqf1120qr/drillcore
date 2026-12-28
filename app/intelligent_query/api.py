@@ -58,7 +58,6 @@ def history_payload(session, session_id):
 def run(session_id, query, operation=None, ir=None, target=None, visible_count=None):
     try:
         with SessionLocal.begin() as session:
-            config.ensure_local_database(session)
             row = get_session(session, session_id)
             return process(session, row, query, operation, ir, target, visible_count)
     except LookupError as exc:
@@ -107,7 +106,6 @@ def session_history(session_id: str):
 @router.post("/sessions/{session_id}/undo")
 def undo_turn(session_id: str, request: UndoRequest):
     with SessionLocal.begin() as session:
-        config.ensure_local_database(session)
         try:
             row = get_session(session, session_id)
         except LookupError as exc:
@@ -136,7 +134,6 @@ def undo_turn(session_id: str, request: UndoRequest):
 @router.delete("/sessions/{session_id}")
 def delete_session(session_id: str):
     with SessionLocal.begin() as session:
-        config.ensure_local_database(session)
         try:
             row = get_session(session, session_id)
         except LookupError as exc:
@@ -151,7 +148,6 @@ def rename_session(session_id: str, request: RenameRequest):
     if not title:
         raise HTTPException(422, "会话名称不能为空")
     with SessionLocal.begin() as session:
-        config.ensure_local_database(session)
         try:
             row = get_session(session, session_id)
         except LookupError as exc:

@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from .schemas import Operator as Op, COLLECTIVE_OPERATORS
+from .schemas import Operator as Op, COLLECTIVE_OPERATORS, VALUELESS, INTERVAL, TEXT
 
 AREA_BASIS = "主判矿物扫描表面分类面积占比，以岩心像元（含未定类、排除岩心范围外）为分母；缺失统计为未知，零检出须有统计行。"
 DEPTH_BASIS = "已扫描深度区间，使用记录的深度基准，不代表钻孔总深度。"
@@ -19,6 +19,17 @@ class FieldSpec:
     operators: tuple[Op, ...]
     executable: tuple[Op, ...]
     fuzzy_rules: tuple[str, ...] = ()
+
+    def argument_shape(self, op):
+        if op in VALUELESS:
+            return "none"
+        if op in INTERVAL:
+            return "interval"
+        if op in TEXT:
+            return "string"
+        if op == Op.COMPOSITION:
+            return "reference"
+        return "integer" if self.data_type == "integer" else "number"
 
 
 FIELDS = {

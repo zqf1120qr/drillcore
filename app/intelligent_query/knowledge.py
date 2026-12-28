@@ -192,7 +192,6 @@ def capability_chunks():
 def sync(rebuild=False):
     summary = dict(updated=0, unchanged=0, deleted=0, failed=0)
     with SessionLocal.begin() as session:
-        config.ensure_local_database(session)
         # 仅同步任务之间串行，避免并发覆盖索引或误删。
         session.execute(text("SELECT pg_advisory_xact_lock(60101)"))
         register(session)
@@ -282,7 +281,6 @@ def import_document(title, source_uri, version, content, associations=None):
     if not all(value.strip() for value in (title, source_uri, version, content)):
         raise ValueError("标题、来源、版本及正文不得为空")
     with SessionLocal.begin() as session:
-        config.ensure_local_database(session)
         register(session)
         statement = insert(KnowledgeDocument).values(source_id="local", title=title, source_uri=source_uri,
                     version=version, content=content, associations=associations or {})

@@ -1,5 +1,4 @@
 import json
-from copy import deepcopy
 from collections import defaultdict
 from statistics import mean
 from typing import Literal
@@ -18,7 +17,7 @@ from .fields import AREA_BASIS, DEPTH_BASIS, ANALYSIS_CAPABILITIES, FIELDS
 from .knowledge import retrieve
 from .llm import ModelUnavailable
 from .models import FuzzyRule
-from .schemas import Contract, Condition, ConditionGroup, Operator as Op, QueryIR, Sort
+from .schemas import Contract, Condition, ConditionGroup, Operator as Op, QueryIR, Sort, CandidateScope
 from .sources import LocalSource, UnsupportedQuery, mineral_aliases
 from .state import apply_query, condition_edit, resolve_reference, visible_refs
 
@@ -30,7 +29,7 @@ def json_text(value):
 class Search(Contract):
     operation: Literal["NEW", "ADD", "MODIFY"] = "NEW"
     conditions: ConditionGroup = Field(default_factory=lambda: ConditionGroup(logic="AND", items=[]))
-    candidate_scope: Literal["all"] | list[str] = "all"
+    candidate_scope: CandidateScope = "all"
     sort: list[Sort] = Field(default_factory=list, max_length=10)
     limit: int | None = Field(default=None, ge=1, le=1000)
     within_previous: bool = False
@@ -93,13 +92,13 @@ class Control(Contract):
 
 # 工具名、说明与参数契约来自同一注册表。
 TOOLS = {
-    "search_cores": (Search, "检索本地岩心，直接传 conditions 条件组，后端生成 IR。NEW 新查询/ADD 追加条件/MODIFY 修改指定条件；within_previous=true 限定上次全部匹配；MODIFY+replace_soft=true 替换旧软分析角度。组成分析也用此工具。"),
+    "search_cores": (Search, "检索岩心。conditions 为逻辑组，默认按匹配度排序。NEW 新查询/ADD 追加条件/MODIFY 修改指定条件；within_previous=true 限定上次全部匹配；MODIFY+replace_soft=true 替换旧软分析角度。组成分析也用此工具。"),
     "read_core": (Record, "读取一条岩心的真实属性与各矿物统计、关联钻孔 ID。reference 使用 @序号、local:analysis:ID 或 selected。"),
-    "read_borehole": (Borehole, "读取真实钻孔属性、地区位置是否登记及关联记录。提供 borehole(准确孔名、孔号或 ID) 或 record(岩心引用)。"),
+    "read_borehole": (Borehole, "查询钻孔属性及关联记录。传 borehole(孔名、孔号或 ID) 或 record(岩心引用)。钻孔表缺少地区和坐标。"),
     "capabilities": (Contract, "查看完整字段、可用算子、限制与实际矿物/钻孔字典。"),
     "result_details": (ResultScope, "读取最近查询的排序、匹配指标和分析依据，可指定引用或范围。"),
     "summarize": (Scope, "统计选定范围所有岩心数量、钻孔分组、扫描深度和各矿物检出数、面积均值/极值、共同检出矿物。current=全部匹配，returned=查询限制内结果，displayed=最近表格可见行，references=指定引用。"),
-    "compare_cores": (Comparison, "比较2至8条岩心组成，返回各矿物真实占比及每对 Bray-Curtis 差异率；@序号可引用上表；可明确 mineral_targets 作为对比表重点矿物。"),
+    "compare_cores": (Comparison, "比较2至8条岩心组成，返回各矿物真实占比及每对 Bray-Curtis 差异率；references 用记录 ID 或上表的 @序号；可明确 mineral_targets 作为对比表重点矿物。"),
     "similar_cores": (Similarity, "复用组成相似分析，在指定候选范围内查找与参考岩心相似的其他岩心，可指定钻孔与深度。"),
     "longitudinal": (Longitudinal, "查某孔的真实纵向扫描分布、缺口与相邻组成变化。指定 borehole 或 record。"),
     "region_statistics": (Region, "对岩心原始图像像元坐标的明确选区统计面积；必须有真实坐标。"),
@@ -115,32 +114,52 @@ def definitions():
             for name, (contract, description) in TOOLS.items()}
 
 
-def argument_schema(minerals):
-    # 将搜索条件约束下推到模型，其他工具仍按各自的参数模型验证。
+def argument_schema():
+    # 同一字段按算子的参数形状分组，避免把相对排序和数值比较混为一类。
     search = Search.model_json_schema()
     definitions = search.pop("$defs")
-    condition = definitions["Condition"]
-    # 由字段注册表生成算子组合，深度区间和单端点使用不同的契约。
     alternatives = []
     for name, spec in FIELDS.items():
-        field = deepcopy(condition)
-        field["properties"]["field"] = {"const": name}
-        field["properties"]["op"] = {"enum": [op.value for op in spec.operators]}
-        if name == "mineral_area_pct":
-            field["properties"]["target"] = {"type": "string", "enum": list(minerals)}
-            field["required"].append("target")
-        else:
-            field["properties"].pop("target")
-        if spec.executable == spec.operators:
-            field["required"].append("value")
-        if spec.data_type == "interval":
-            field["properties"]["value"] = {"anyOf": [{"type": "number"}, {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}]}
-        alternatives.append(field)
+        groups = defaultdict(list)
+        for op in spec.operators:
+            kind = "hard" if op in spec.executable else "soft"
+            shape = spec.argument_shape(op)
+            groups[kind, shape].append(op.value)
+        for (kind, shape), operators in groups.items():
+            properties = {"field": {"const": name}, "op": {"enum": operators}, "kind": {"const": kind}}
+            required = ["field", "op"]
+            if kind == "soft":
+                required.append("kind")
+            if name == "mineral_area_pct":
+                properties["target"] = {"type": ["string", "integer"]}
+                required.append("target")
+            number = {"type": "number"}
+            if name == "mineral_area_pct":
+                number.update(minimum=0, maximum=100)
+            if shape == "interval":
+                properties["value"] = {"type": "array", "items": number, "minItems": 2, "maxItems": 2}
+            elif shape == "reference":
+                properties["value"] = {"type": ["string", "integer"]}
+            elif shape == "number":
+                properties["value"] = number
+            elif shape != "none":
+                properties["value"] = {"type": shape}
+            if shape != "none":
+                required.append("value")
+            else:
+                properties["value"] = {"type": "null"}
+            alternatives.append({"type": "object", "properties": properties, "required": required,
+                                 "additionalProperties": False})
     definitions["Condition"] = {"anyOf": alternatives}
-    # 每个工具只接受自己的参数，避免跨工具参数混入。
-    arguments = [search if name == "search_cores" else contract.model_json_schema()
-                 for name, (contract, _) in TOOLS.items()]
-    return {"$defs": definitions, "properties": {"tool": {"enum": [*TOOLS, None]}, "arguments": {"anyOf": arguments}}}
+    contracts = {name: search if name == "search_cores" else contract.model_json_schema()
+                 for name, (contract, _) in TOOLS.items()}
+    return definitions, contracts
+
+
+def ir_preview(ir):
+    if ir and isinstance(ir.get("candidate_scope"), list):
+        return {**ir, "candidate_scope": {"count": len(ir["candidate_scope"])}}
+    return ir
 
 
 def compact_record(record):
@@ -232,6 +251,8 @@ class BusinessTools:
                      **({"limit": args.limit} if args.limit is not None else {}))
         within_previous = args.within_previous
         if within_previous:
+            if args.candidate_scope != "all":
+                raise UnsupportedQuery("请在指定候选 ID 和上次全部匹配之间选择一种范围")
             if "result_refs" not in self.state:
                 raise UnsupportedQuery("当前没有可限定的上次查询结果")
             ir.candidate_scope = self.matched_refs()
@@ -286,7 +307,7 @@ class BusinessTools:
                     for item in diagnostics["analyses"]]
         return {**diagnostics, "analyses": analyses, "returned_count": len(rows), "ranking_preview": compact_rows(rows, ranking=True),
                 "conditions": state["ir"]["conditions"],
-                "scope": state["ir"]["candidate_scope"], "statistical_basis": AREA_BASIS,
+                "scope": ir_preview(state["ir"])["candidate_scope"], "statistical_basis": AREA_BASIS,
                 "ranking": state["ir"]["sort"] or "按匹配分数降序；硬条件全部满足"}
 
     def read_core(self, args):
@@ -305,7 +326,7 @@ class BusinessTools:
         return {"borehole_id": hole.borehole_id, "borehole_code": hole.borehole_code, "borehole_name": hole.borehole_name,
                 "source_scope": hole.source_scope, "external_borehole_id": hole.external_borehole_id,
                 "verification_status": hole.verification_status, "region": None, "location": None,
-                "location_note": "本地钻孔表没有地区、坐标或位置字段；不能从孔名或来源推断地区。",
+                "location_note": "钻孔表没有地区、坐标或位置字段；不能从孔名或来源推断地区。",
                 "scan_range_m": [min(r.depth[0] for r in records), max(r.depth[1] for r in records)] if records else None,
                 "records": [{"id": r.global_id, "box": r.attributes["box_code"], "depth_m": r.depth} for r in records[:config.AGENT_RESULT_ROWS]],
                 "record_count": len(records)}
@@ -326,7 +347,10 @@ class BusinessTools:
             raise UnsupportedQuery("此范围尚无查询结果，请指定记录或范围")
         else:
             refs = self.matched_refs() if args.scope == "current" else self.state["result_refs"]
-        return [self.record(ref) for ref in refs]
+        records = self.source.get_many([self.source._parse_id(ref) for ref in refs])
+        if len(records) != len(refs):
+            raise UnsupportedQuery("查询范围内的岩心记录已变化，请重新查询")
+        return records
 
     def summarize(self, args):
         records = self.scoped_records(args)
@@ -373,7 +397,8 @@ class BusinessTools:
         preview = compact_rows(rows)
         for row in preview:
             row["ordinal"] = positions[row["id"]]
-        return {"ir": self.state.get("ir"), "diagnostics": self.state.get("diagnostics", {}),
+        ir = ir_preview(self.state.get("ir"))
+        return {"ir": ir, "diagnostics": self.state.get("diagnostics", {}),
                 "rows": preview, "count": len(rows), "basis": AREA_BASIS}
 
     def compare_cores(self, args):
@@ -453,7 +478,7 @@ class BusinessTools:
     def knowledge_search(self, args):
         references = retrieve(self.session, args.query, limit=args.limit, source_ids=["local"], entity_types=args.types)
         self.references.extend(ref for ref in references if ref not in self.references)
-        return [{"content": ref["content"][:1000], "source": ref["metadata"], "entity_type": ref["entity_type"],
+        return [{"content": ref["content"], "source": ref["metadata"], "entity_type": ref["entity_type"],
                  "entity_id": ref["entity_id"], "similarity": round(ref["similarity"], 4)}
                 for ref in references]
 
@@ -477,4 +502,4 @@ class BusinessTools:
                 raise ModelUnavailable("业务分析服务暂时不可用") from exc
             return {"error": str(exc.detail)}
         except (ValidationError, UnsupportedQuery) as exc:
-            return {"error": str(exc)[:600]}
+            return {"error": str(exc)}

@@ -11,7 +11,7 @@ from .analytics import composition, analysis_composition, measure
 from .fields import FIELDS
 from .knowledge import analysis_chunk, retrieve
 from .models import DataSource, FuzzyRule
-from .schemas import ConditionGroup, Operator as Op, QueryIR, COLLECTIVE_OPERATORS
+from .schemas import ConditionGroup, Operator as Op, QueryIR, COLLECTIVE_OPERATORS, MAX_CANDIDATES
 from .sources import LocalSource, UnsupportedQuery
 
 
@@ -29,11 +29,10 @@ class AnalysisUnavailable(UnsupportedQuery):
         self.summary = summary
 
 
-def numeric_value(source, record, condition):
+def numeric_value(record, condition):
     field = condition.field
     if field == "mineral_area_pct":
-        target = source._mineral_id(condition.target)
-        return composition(record).get(target)
+        return composition(record).get(condition.target)
     if field == "mineral_count":
         stats = record.attributes["minerals"]
         return sum(row["pixel_count"] > 0 for row in stats) if stats else None
@@ -43,8 +42,8 @@ def numeric_value(source, record, condition):
     return float(value) if value is not None else None
 
 
-def fuzzy_scores(session, source, records, condition):
-    values = {r.record_id: numeric_value(source, r, condition) for r in records}
+def fuzzy_scores(session, records, condition):
+    values = {r.record_id: numeric_value(r, condition) for r in records}
     known = sorted(value for value in values.values() if value is not None)
     if not known:
         return values
@@ -64,8 +63,6 @@ def fuzzy_scores(session, source, records, condition):
                 return sum(v <= value if condition.op == Op.HIGH else v >= value for v in known) / len(known)
         return {key: None if value is None else score(value) for key, value in values.items()}
     if condition.op == Op.NEAR:
-        if type(condition.value) not in (int, float) or not math.isfinite(condition.value):
-            raise UnsupportedQuery("邻近条件须指定有限数值")
         start = end = condition.value
     else:
         start, end = condition.value
@@ -137,32 +134,19 @@ def check_conflicts(ir):
 
 def validate(source, ir):
     if ir.entity_type != "analysis" or set(ir.source_scope) != {"local"}:
-        raise UnsupportedQuery("当前仅支持本地岩心解译记录")
+        raise UnsupportedQuery("当前仅支持 local 数据源的岩心解译记录")
     registered = source.session.get(DataSource, "local")
     if registered is not None and not registered.enabled:
-        raise UnsupportedQuery("本地智能查询数据源已禁用")
+        raise UnsupportedQuery("智能查询数据源已禁用")
     for item in leaves(ir.conditions):
-        field = FIELDS.get(item.field)
-        if field is None or item.op not in field.operators:
-            raise UnsupportedQuery(f"字段 {item.field} 不支持算子 {item.op}")
         if item.field == "mineral_area_pct":
             item.target = source._mineral_id(item.target)
-            if item.op in (Op.NEAR, Op.RANGE):
-                values = item.value if isinstance(item.value, list) else [item.value]
-                if any(not 0 <= value <= 100 for value in values):
-                    raise UnsupportedQuery("面积占比须在 0 至 100 之间")
-        elif item.target is not None:
-            raise UnsupportedQuery(f"{item.field} 不需要目标实体")
-        if item.kind == "hard":
-            source._condition(item)
-        elif item.op in field.executable:
-            raise UnsupportedQuery("精确比较须作为硬条件")
-        elif item.op in (Op.SEMANTIC, Op.COMPOSITION) and not isinstance(item.value, (str, int)):
-            raise UnsupportedQuery("相似度条件需要查询文本或参考岩心 ID")
-        elif item.op == Op.COMPOSITION and source.session.get(Analysis, source._parse_id(str(item.value))) is None:
+        if item.op == Op.COMPOSITION and source.session.get(Analysis, source._parse_id(str(item.value))) is None:
             raise UnsupportedQuery("参考岩心不存在，请选择实际解译记录")
     for order in ir.sort:
-        if order.field != "score":
+        if order.field == "mineral_area_pct":
+            order.target = source._mineral_id(order.target)
+        elif order.field != "score":
             source._column(order.field, order.target)
 
 
@@ -185,9 +169,10 @@ def candidate_data(session, ir):
 
     for expression in mandatory_hard(ir.conditions):
         query = query.where(expression)
-    rows = session.execute(query.order_by(Analysis.analysis_id)).all()
-    records = [source.get(str(row[0])) for row in rows]
-    records = [record for record in records if record is not None]
+    rows = session.execute(query.order_by(Analysis.analysis_id).limit(MAX_CANDIDATES + 1)).all()
+    if len(rows) > MAX_CANDIDATES:
+        raise UnsupportedQuery(f"候选记录超过 {MAX_CANDIDATES} 条，请先缩小筛选范围")
+    records = source.get_many([row[0] for row in rows])
     return source, rows, records, hard
 
 
@@ -226,7 +211,7 @@ def execute(session, ir: QueryIR, diagnostics=None):
                 similarities[record.record_id] = None if distance is None else 1 - distance
             scores[id(item)] = similarities
         else:
-            scores[id(item)] = fuzzy_scores(session, source, records, item)
+            scores[id(item)] = fuzzy_scores(session, records, item)
 
     def evaluate(node, key):
         if not isinstance(node, ConditionGroup):
@@ -265,7 +250,7 @@ def execute(session, ir: QueryIR, diagnostics=None):
             matches = [{"field": item.field, "target": item.target, "op": item.op,
                         "value": analytics[item.op].get(record.record_id, {}).get("value")
                                  if item.op in COLLECTIVE_OPERATORS else
-                                 numeric_value(source, record, item) if item.field in FIELDS and
+                                 numeric_value(record, item) if item.field in FIELDS and
                                  FIELDS[item.field].data_type in ("number", "integer") else item.value,
                         "score": scores[id(item)].get(record.record_id)} for item in conditions]
             output.append({"record": record.model_dump(mode="json"), "score": score, "matches": matches,
@@ -281,7 +266,7 @@ def execute(session, ir: QueryIR, diagnostics=None):
                 return row["score"]
             if FIELDS[order.field].data_type == "string":
                 return record.attributes.get(order.field)
-            return numeric_value(source, record, order)
+            return numeric_value(record, order)
         known, unknown = [], []
         for row in output:
             value = key(row)
