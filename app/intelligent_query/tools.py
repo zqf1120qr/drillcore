@@ -51,6 +51,7 @@ class ResultScope(Contract):
 
 
 class Scope(ResultScope):
+    mineral: str | int | None = None
     scope: Literal["current", "returned", "displayed", "all"] = "current"
 
 
@@ -97,7 +98,7 @@ TOOLS = {
     "read_borehole": (Borehole, "查询钻孔属性及关联记录。传 borehole(孔名、孔号或 ID) 或 record(岩心引用)。钻孔表缺少地区和坐标。"),
     "capabilities": (Contract, "查看完整字段、可用算子、限制与实际矿物/钻孔字典。"),
     "result_details": (ResultScope, "读取最近查询的排序、匹配指标和分析依据，可指定引用或范围。"),
-    "summarize": (Scope, "统计选定范围所有岩心数量、钻孔分组、扫描深度和各矿物检出数、面积均值/极值、共同检出矿物。current=全部匹配，returned=查询限制内结果，displayed=最近表格可见行，references=指定引用。"),
+    "summarize": (Scope, "统计岩心及矿物。传 mineral 时按钻孔统计该矿物平均面积占比。all=全库，current=全部匹配，returned=查询返回，displayed=可见行，references=指定引用。"),
     "compare_cores": (Comparison, "比较2至8条岩心组成，返回各矿物真实占比及每对 Bray-Curtis 差异率；references 用记录 ID 或上表的 @序号；可明确 mineral_targets 作为对比表重点矿物。"),
     "similar_cores": (Similarity, "复用组成相似分析，在指定候选范围内查找与参考岩心相似的其他岩心，可指定钻孔与深度。"),
     "longitudinal": (Longitudinal, "查某孔的真实纵向扫描分布、缺口与相邻组成变化。指定 borehole 或 record。"),
@@ -122,14 +123,11 @@ def argument_schema():
     for name, spec in FIELDS.items():
         groups = defaultdict(list)
         for op in spec.operators:
-            kind = "hard" if op in spec.executable else "soft"
             shape = spec.argument_shape(op)
-            groups[kind, shape].append(op.value)
-        for (kind, shape), operators in groups.items():
-            properties = {"field": {"const": name}, "op": {"enum": operators}, "kind": {"const": kind}}
+            groups[shape].append(op.value)
+        for shape, operators in groups.items():
+            properties = {"field": {"const": name}, "op": {"enum": operators}}
             required = ["field", "op"]
-            if kind == "soft":
-                required.append("kind")
             if name == "mineral_area_pct":
                 properties["target"] = {"type": ["string", "integer"]}
                 required.append("target")
@@ -182,7 +180,7 @@ def compact_rows(rows, ranking=False):
             record = {"id": source["global_id"], "borehole": source["borehole_name"],
                       "box": source["attributes"]["box_code"], "depth_m": source["depth"]}
             targets = {match.get("target") for match in row.get("matches", [])}
-            record["mineral_area_pct"] = {stat["mineral_name"]: float(stat["area_pct"])
+            record["mineral_area_pct"] = {stat["mineral_name"]: f"{float(stat['area_pct']):.3f}%"
                                           for stat in source["attributes"]["minerals"] if stat["mineral_id"] in targets}
         else:
             record = compact_record(source)
@@ -247,6 +245,11 @@ class BusinessTools:
         return self.state.get("matched_refs", returned)
 
     def search_cores(self, args):
+        for order in args.sort:
+            if "order" not in order.model_fields_set and any(
+                item.field == order.field and item.op == Op.HIGH for item in leaves(args.conditions)
+            ):
+                order.order = "desc"
         ir = QueryIR(conditions=args.conditions, candidate_scope=args.candidate_scope, sort=args.sort,
                      **({"limit": args.limit} if args.limit is not None else {}))
         within_previous = args.within_previous
@@ -290,7 +293,7 @@ class BusinessTools:
         self.state, self.last_rows, self.last_diagnostics = state, rows, diagnostics
         self.chart = None
         self.operation = args.operation
-        conditions = leaves(QueryIR.model_validate(state["ir"]).conditions)
+        conditions = list(leaves(QueryIR.model_validate(state["ir"]).conditions))
         fuzzy = []
         for item in conditions:
             if item.op in (Op.HIGH, Op.LOW, Op.NEAR, Op.RANGE):
@@ -305,10 +308,14 @@ class BusinessTools:
         analyses = [{"method": ANALYSIS_CAPABILITIES[Op(item["operator"])].meaning,
                      "eligible_count": item["eligible_count"], "basis": "相对排序，无固定阈值"}
                     for item in diagnostics["analyses"]]
-        return {**diagnostics, "analyses": analyses, "returned_count": len(rows), "ranking_preview": compact_rows(rows, ranking=True),
+        evidence = {**diagnostics, "analyses": analyses, "returned_count": len(rows), "ranking_preview": compact_rows(rows, ranking=True)[:3],
                 "conditions": state["ir"]["conditions"],
                 "scope": ir_preview(state["ir"])["candidate_scope"], "statistical_basis": AREA_BASIS,
                 "ranking": state["ir"]["sort"] or "按匹配分数降序；硬条件全部满足"}
+        targets = {item.target for item in conditions if item.field == "mineral_area_pct"}
+        if rows and len(targets) == 1:
+            evidence["borehole_statistics"] = self.summarize(Scope(mineral=targets.pop()))
+        return evidence
 
     def read_core(self, args):
         record = self.record(args.reference)
@@ -354,6 +361,20 @@ class BusinessTools:
 
     def summarize(self, args):
         records = self.scoped_records(args)
+        if args.mineral is not None:
+            target = self.source._mineral_id(args.mineral)
+            groups = defaultdict(list)
+            for record in records:
+                groups[record.borehole_id].append(record)
+            holes = []
+            for rows in groups.values():
+                values = [float(stat["area_pct"]) for row in rows for stat in row.attributes["minerals"]
+                          if stat["mineral_id"] == target]
+                holes.append({"borehole": rows[0].borehole_name, "records": len(rows), "tested": len(values),
+                              "mean_pct": round(mean(values), 3) if values else None})
+            holes.sort(key=lambda hole: -(hole["mean_pct"] if hole["mean_pct"] is not None else -1))
+            return {"mineral": args.mineral, "count": len(records), "by_borehole": holes,
+                    "basis": "按各孔有统计行的岩心主判面积占比算术平均，含零值，缺失不计，单位%"}
         groups, minerals = defaultdict(list), defaultdict(list)
         for r in records:
             groups[r.borehole_code].append(r)

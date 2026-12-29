@@ -56,7 +56,9 @@ class Condition(Contract):
         if spec is None or self.op not in spec.operators:
             raise ValueError(f"字段 {self.field} 不支持算子 {self.op}")
         kind = "hard" if self.op in spec.executable else "soft"
-        if self.kind != kind:
+        if "kind" not in self.model_fields_set:
+            self.kind = kind
+        elif self.kind != kind:
             raise ValueError(f"{self.op} 需要 {kind} 条件")
         if (self.field == "mineral_area_pct") != (self.target is not None):
             raise ValueError("仅矿物面积占比条件需要指定目标矿物")

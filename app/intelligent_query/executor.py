@@ -145,6 +145,11 @@ def validate(source, ir):
             raise UnsupportedQuery("参考岩心不存在，请选择实际解译记录")
     for order in ir.sort:
         if order.field == "mineral_area_pct":
+            if order.target is None:
+                targets = {item.target for item in leaves(ir.conditions) if item.field == order.field}
+                if len(targets) != 1:
+                    raise UnsupportedQuery("矿物面积排序须指定唯一目标矿物")
+                order.target = targets.pop()
             order.target = source._mineral_id(order.target)
         elif order.field != "score":
             source._column(order.field, order.target)
