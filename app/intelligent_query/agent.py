@@ -205,7 +205,7 @@ def run_agent(session, session_id, user, before, visible_count=None):
             if isinstance(result, dict) and "error" in result:
                 last_error = f"{step.tool} 参数错误：{result['error']}"
                 failures[key] = last_error
-                logger.warning("查询工具校验失败 %s", last_error)
+                logger.debug("查询工具校验失败 %s", last_error)
                 raise ModelOutputError(last_error)
             last_error = None
             content = bounded(result)
@@ -214,5 +214,4 @@ def run_agent(session, session_id, user, before, visible_count=None):
         except (ValidationError, ModelOutputError) as exc:
             messages.append({"role": "user", "content": "修正上次决策：" + str(exc) +
                              "。根据实际结果继续，系统错误不得转为追问。/no_think"})
-    logger.warning("查询失败 %s", last_error or "已达查询步数上限")
     raise ModelOutputError(last_error or "已达查询步数上限，未能完成回答")
