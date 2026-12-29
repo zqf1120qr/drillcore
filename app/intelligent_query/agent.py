@@ -201,6 +201,7 @@ def run_agent(session, session_id, user, before, visible_count=None):
                 continue
             messages.append({"role": "assistant", "content": step.model_dump_json(exclude_defaults=True)})
             result = tools.call(step.tool, step.arguments)
+<<<<<<< HEAD
             last_error = result.get("error") if isinstance(result, dict) else None
             seen[key] = last_error
             if last_error:
@@ -208,6 +209,14 @@ def run_agent(session, session_id, user, before, visible_count=None):
                 messages.append({"role": "user", "content": bounded(last_error) +
                                  "\n根据错误修正参数，禁止重复提交。多义时追问，未匹配时说明情况。/no_think"})
                 continue
+=======
+            if isinstance(result, dict) and "error" in result:
+                last_error = f"{step.tool} 参数错误：{result['error']}"
+                failures[key] = last_error
+                logger.debug("查询工具校验失败 %s", last_error)
+                raise ModelOutputError(last_error)
+            last_error = None
+>>>>>>> a7306d012792aeabf2404d7d88183f580818db1d
             content = bounded(result)
             messages.append({"role": "user", "content": f"{step.tool} 返回：" + content +
                              "\n能回答时直接给出简短中文结论，勿逐行复述或输出内部标识。/no_think"})
@@ -215,6 +224,7 @@ def run_agent(session, session_id, user, before, visible_count=None):
             last_error = str(exc)
             messages.append({"role": "user", "content": "修正上次决策：" + last_error +
                              "。根据实际结果继续，系统错误不得转为追问。/no_think"})
+<<<<<<< HEAD
     if isinstance(last_error, dict) and last_error["type"] in ("ambiguous", "not_found"):
         candidates = last_error["candidates"]
         options = [f"{item['name']}（ID {item['id']}）" for item in candidates[:4]]
@@ -226,4 +236,6 @@ def run_agent(session, session_id, user, before, visible_count=None):
     if isinstance(last_error, dict):
         last_error = last_error["reason"]
     logger.warning("查询失败 %s", last_error or "已达查询步数上限")
+=======
+>>>>>>> a7306d012792aeabf2404d7d88183f580818db1d
     raise ModelOutputError(last_error or "已达查询步数上限，未能完成回答")
