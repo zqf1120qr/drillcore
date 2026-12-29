@@ -47,6 +47,10 @@ class Record(Contract):
     reference: str | int
 
 
+class CoreDetail(Record):
+    mineral: EntityValue | None = None
+
+
 class Borehole(Contract):
     borehole: EntityValue | None = None
     record: str | int | None = None
@@ -101,7 +105,7 @@ class Control(Contract):
 # 工具名、说明与参数契约来自同一注册表。
 TOOLS = {
     "search_cores": (Search, "检索岩心。conditions 为逻辑组，默认按匹配度排序。NEW 新查询/ADD 追加条件/MODIFY 修改指定条件；within_previous=true 限定上次全部匹配；MODIFY+replace_soft=true 替换旧软分析角度。组成分析也用此工具。"),
-    "read_core": (Record, "读取一条岩心的真实属性与各矿物统计、关联钻孔 ID。reference 使用 @序号、local:analysis:ID 或 selected。"),
+    "read_core": (CoreDetail, "读取一条岩心的属性及矿物统计。只查某种矿物时传 mineral。reference 使用 @序号、local:analysis:ID 或 selected。"),
     "read_borehole": (Borehole, "查询钻孔属性及关联记录。传 borehole(孔名、孔号或 ID) 或 record(岩心引用)。钻孔表缺少地区和坐标。"),
     "lookup_entities": (EntityLookup, "按名称、别名或编号检索矿物或钻孔候选。候选需确认，不能直接当作已匹配实体。"),
     "capabilities": (Contract, "查看字段、可用算子和数据源能力。"),
@@ -324,12 +328,14 @@ class BusinessTools:
 
     def read_core(self, args):
         record = self.record(args.reference)
+        target = self.source._mineral_id(args.mineral) if args.mineral is not None else None
         self.related_records[record.global_id] = record.model_dump(mode="json")
-        return {**compact_record(record.model_dump(mode="json")), "statistical_basis": AREA_BASIS,
+        stats = [row for row in record.attributes["minerals"] if target is None or row["mineral_id"] == target]
+        return {"id": record.global_id, "borehole": record.borehole_name, "borehole_code": record.borehole_code,
+                "box": record.attributes["box_code"], "depth_m": record.depth, "statistical_basis": AREA_BASIS,
                 "core_pixels": record.attributes["core_pixels"], "unclassified_pixels": record.attributes["unclassified_pixels"],
-                "statistics": [{"id": row["mineral_id"], "name": row["mineral_name"], "area_pct": row["area_pct"],
-                                "pixel_count": row["pixel_count"]} for row in record.attributes["minerals"]],
-                "detail_url": record.detail_url}
+                "statistics": [{"name": row["mineral_name"], "area_pct": f"{float(row['area_pct']):.3f}%",
+                                "pixel_count": row["pixel_count"]} for row in stats]}
 
     def read_borehole(self, args):
         hole = self.hole(args)
@@ -467,7 +473,8 @@ class BusinessTools:
             if len(values) == 2 and None not in values:
                 item["delta_percentage_points"] = round(values[1] - values[0], 3)
             focus.append(item)
-        return {"records": [compact_record(r.model_dump(mode="json")) for r in records],
+        return {"records": [{"id": r.global_id, "borehole": r.borehole_name, "box": r.attributes["box_code"],
+                             "depth_m": r.depth} for r in records],
                 "focus_minerals": focus, "pairs": pairs, "basis": AREA_BASIS}
 
     def similar_cores(self, args):

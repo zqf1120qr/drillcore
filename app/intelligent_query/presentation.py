@@ -1,12 +1,40 @@
 from copy import deepcopy
+import re
+
 from sqlalchemy import or_, select
 from app.data_management.models import Mineral
+from .fields import FIELDS
+from .schemas import Operator
 from .sources import aggregate_minerals
+
+
+def public_text(text, records):
+    """仅处理展示文字，表格、链接和会话中的标识保持原值。"""
+    from .tools import TOOLS
+
+    labels = {r["global_id"]: f"{r['borehole_name']} {r['attributes']['box_code']} 箱" for r in records}
+    text = re.sub(r"(?:ID|记录编号|记录ID)?\s*[:：=]?\s*(local:analysis:\d+)",
+                  lambda match: labels.get(match[1].lower(), "该岩心"), text, flags=re.I)
+    text = re.sub(r"(?<![a-zA-Z])(?:record_id|analysis_id|global_id|ID)\s*[:：=#]?\s*\d+", "该岩心", text, flags=re.I)
+    terms = {key: spec.meaning for key, spec in FIELDS.items()}
+    terms.update({name: "查询" for name in TOOLS})
+    terms.update({op.value: "筛选" for op in Operator})
+    terms.update({"matched_count": "匹配数", "returned_count": "返回数", "candidate_count": "候选数",
+                  "ranking_preview": "排序结果", "by_borehole": "分孔统计", "borehole_statistics": "钻孔统计",
+                  "mean_pct": "平均占比", "area_pct": "面积占比", "depth_m": "扫描深度",
+                  "similarity_pct": "相似度", "difference_pct": "差异度", "pixel_count": "像元数"})
+    terms.update({"capabilities": "查询能力", "record_id": "岩心", "global_id": "岩心",
+                  "analysis_id": "岩心", "borehole_id": "钻孔", "mineral_id": "矿物"})
+    return re.sub(r"(?<![a-zA-Z0-9_])[a-zA-Z]+(?:_[a-zA-Z]+)+|(?<![a-zA-Z])capabilities(?![a-zA-Z])",
+                  lambda match: terms.get(match[0].lower(), ""), text, flags=re.I).replace("`", "").strip()
 
 
 def present(response, session):
     """展示维度按矿物实体组织；查询匹配依据仍保留每个独立条件。"""
     result = deepcopy(response)
+    records = [row["record"] for row in result.get("results", [])] + result.get("related_records", [])
+    if result.get("answer"):
+        result["answer"] = public_text(result["answer"], records)
     columns = {}
     analysis_columns = {}
     saved_names = {column["id"]: column["name"] for column in result.get("mineral_columns", [])}
@@ -59,4 +87,5 @@ def present(response, session):
     result["analysis_columns"] = list(analysis_columns.values())
     result["show_mineral_count"] = "mineral_count" in fields and "composition_diversity" not in analysis_columns
     result["show_composition"] = show_composition
+    result["show_mineral_summary"] = not fields or bool(fields & {"description", "composition"})
     return result

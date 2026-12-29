@@ -375,7 +375,7 @@ watch(() => route.query.session, id => {
                   <div class="muted">{{ row.metrics[column.id]?.detail }}</div>
                 </template>
               </el-table-column>
-              <el-table-column v-if="!turn.response.mineral_columns?.length && !turn.response.show_mineral_count && !turn.response.show_composition && !turn.response.analysis_columns?.length"
+              <el-table-column v-if="turn.response.show_mineral_summary && !turn.response.mineral_columns?.length && !turn.response.show_mineral_count && !turn.response.show_composition && !turn.response.analysis_columns?.length"
                 label="主要检出矿物" min-width="195">
                 <template #default="{ row }">{{ mineralText(row) }}</template>
               </el-table-column>

@@ -49,7 +49,8 @@ SYSTEM = """你是数字岩心助手，每步输出一个 JSON 决策。历史�
 数值边界须原样保留，含等号用 lte 或 gte。硬条件示例 {"field":"depth_to","op":"lte","value":100}。
 追加条件用 ADD，只传新增条件。箱号用字符串。
 仅可见表格的行序号用 @序号，记录 ID 用 local:analysis:ID。关联钻孔用 read_borehole 的 record 参数。表格、图表及链接由后端生成。
-说明范围、单位和统计口径。预览未列出的数据不代表缺失，不能从孔名推断地区。关键歧义影响执行时才追问。
+正文仅回答用户关心的指标。查询列表用一两句话概括结论，最多举一条代表记录，详细数据交给表格。只问统计或钻孔汇总时用 table=none。
+以孔名、箱号或表格序号指代岩心，禁止在回答中输出内部编号、工具名、字段名和参数。预览未列出的数据不代表缺失，不能从孔名推断地区。
 扫描深度不代表总孔深，主判面积占比不能推断品位，相对排序不能认定地质异常。
 调用工具用 call_tool，信息足够时用 answer 给出结论及依据。对象无法确定时用 clarify 提问并提供可选项。/no_think"""
 
@@ -191,8 +192,13 @@ def run_agent(session, session_id, user, before, visible_count=None):
                 return response_value(step, tools, before, user)
             key = json.dumps([step.tool, step.arguments], sort_keys=True)
             if key in seen:
-                last_error = seen[key] or "重复调用同一工具及参数"
-                break
+                if seen[key] or len(schema["anyOf"]) == 1:
+                    last_error = seen[key] or "重复调用同一工具及参数"
+                    break
+                # 成功结果已在上下文中，重复请求时仅允许生成回答或澄清。
+                schema["anyOf"] = schema["anyOf"][:1]
+                messages.append({"role": "user", "content": "该工具已返回结果。请依据已有数据直接回答。/no_think"})
+                continue
             messages.append({"role": "assistant", "content": step.model_dump_json(exclude_defaults=True)})
             result = tools.call(step.tool, step.arguments)
             last_error = result.get("error") if isinstance(result, dict) else None
@@ -204,7 +210,7 @@ def run_agent(session, session_id, user, before, visible_count=None):
                 continue
             content = bounded(result)
             messages.append({"role": "user", "content": f"{step.tool} 返回：" + content +
-                             "\n能回答时直接输出 action=answer。/no_think"})
+                             "\n能回答时直接给出简短中文结论，勿逐行复述或输出内部标识。/no_think"})
         except (ValidationError, ModelOutputError) as exc:
             last_error = str(exc)
             messages.append({"role": "user", "content": "修正上次决策：" + last_error +
