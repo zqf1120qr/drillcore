@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 
@@ -24,6 +25,12 @@ def database_url() -> URL:
     )
 
 
-engine = create_engine(database_url(), pool_pre_ping=True, hide_parameters=True)
+engine = create_engine(
+    database_url(),
+    pool_pre_ping=True,
+    hide_parameters=True,
+    # SQL_ASCII 库解析 JSONB 时无法将中文 Unicode 转义转换为服务端编码。
+    json_serializer=lambda value: json.dumps(value, ensure_ascii=False),
+)
 SessionLocal = sessionmaker(engine)
 
