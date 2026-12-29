@@ -1,0 +1,61 @@
+# ---------------- 环境变量与密钥 ----------------
+.env
+.env.*
+!.env.example
+.env_local
+*.pem
+*.key
+
+# ---------------- Python ----------------
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ---------------- 前端 ----------------
+frontend/node_modules/
+node_modules/
+dist/
+frontend/.vite/
+*.tsbuildinfo
+
+# ---------------- 数据与采集产物（大文件不入库） ----------------
+# SQLite 全量库、WAL/SHM 临时文件
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+*.db-journal
+# 采集/离线脚本的本地中间产物目录（全量库、原始响应、离线快照等，运行时不需要）
+data/
+# 日志、备份与导出
+*.log
+*.tmp
+*.bak
+*.dump
+*.backup
+*.zip
+
+# ---------------- 编辑器与 IDE ----------------
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# ---------------- 操作系统 ----------------
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# ---------------- 其他 ----------------
+.workbuddy/
