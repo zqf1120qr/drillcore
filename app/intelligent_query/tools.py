@@ -17,13 +17,20 @@ from .fields import AREA_BASIS, DEPTH_BASIS, ANALYSIS_CAPABILITIES, FIELDS
 from .knowledge import retrieve
 from .llm import ModelUnavailable
 from .models import FuzzyRule
-from .schemas import Contract, Condition, ConditionGroup, Operator as Op, QueryIR, Sort, CandidateScope
-from .sources import LocalSource, UnsupportedQuery, mineral_aliases
+from .schemas import Contract, Condition, ConditionGroup, Operator as Op, QueryIR, Sort, CandidateScope, EntityValue
+from .sources import EntityError, LocalSource, MAX_ENTITY_RESULTS, UnsupportedQuery
 from .state import apply_query, condition_edit, resolve_reference, visible_refs
 
 
 def json_text(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+class EntityLookup(Contract):
+    entity_type: Literal["mineral", "borehole"]
+    query: str = Field(min_length=1, max_length=128)
+    source_scope: str = Field(default="local", min_length=1, max_length=128, description="默认 local，钻孔可指定业务来源")
+    limit: int = Field(default=10, ge=1, le=MAX_ENTITY_RESULTS)
 
 
 class Search(Contract):
@@ -41,7 +48,7 @@ class Record(Contract):
 
 
 class Borehole(Contract):
-    borehole: str | int | None = None
+    borehole: EntityValue | None = None
     record: str | int | None = None
 
 
@@ -51,18 +58,18 @@ class ResultScope(Contract):
 
 
 class Scope(ResultScope):
-    mineral: str | int | None = None
+    mineral: EntityValue | None = None
     scope: Literal["current", "returned", "displayed", "all"] = "current"
 
 
 class Comparison(Contract):
     references: list[str] = Field(min_length=2, max_length=8)
-    mineral_targets: list[str | int] = Field(default_factory=list, max_length=12)
+    mineral_targets: list[EntityValue] = Field(default_factory=list, max_length=12)
 
 
 class Similarity(Record):
     scope: Literal["all", "same", "borehole"] = "all"
-    borehole: str | int | None = None
+    borehole: EntityValue | None = None
     depth_from: float | None = None
     depth_to: float | None = None
     limit: int = Field(default=20, ge=1, le=100)
@@ -96,7 +103,8 @@ TOOLS = {
     "search_cores": (Search, "检索岩心。conditions 为逻辑组，默认按匹配度排序。NEW 新查询/ADD 追加条件/MODIFY 修改指定条件；within_previous=true 限定上次全部匹配；MODIFY+replace_soft=true 替换旧软分析角度。组成分析也用此工具。"),
     "read_core": (Record, "读取一条岩心的真实属性与各矿物统计、关联钻孔 ID。reference 使用 @序号、local:analysis:ID 或 selected。"),
     "read_borehole": (Borehole, "查询钻孔属性及关联记录。传 borehole(孔名、孔号或 ID) 或 record(岩心引用)。钻孔表缺少地区和坐标。"),
-    "capabilities": (Contract, "查看完整字段、可用算子、限制与实际矿物/钻孔字典。"),
+    "lookup_entities": (EntityLookup, "按名称、别名或编号检索矿物或钻孔候选。候选需确认，不能直接当作已匹配实体。"),
+    "capabilities": (Contract, "查看字段、可用算子和数据源能力。"),
     "result_details": (ResultScope, "读取最近查询的排序、匹配指标和分析依据，可指定引用或范围。"),
     "summarize": (Scope, "统计岩心及矿物。传 mineral 时按钻孔统计该矿物平均面积占比。all=全库，current=全部匹配，returned=查询返回，displayed=可见行，references=指定引用。"),
     "compare_cores": (Comparison, "比较2至8条岩心组成，返回各矿物真实占比及每对 Bray-Curtis 差异率；references 用记录 ID 或上表的 @序号；可明确 mineral_targets 作为对比表重点矿物。"),
@@ -104,7 +112,7 @@ TOOLS = {
     "longitudinal": (Longitudinal, "查某孔的真实纵向扫描分布、缺口与相邻组成变化。指定 borehole 或 record。"),
     "region_statistics": (Region, "对岩心原始图像像元坐标的明确选区统计面积；必须有真实坐标。"),
     "knowledge_search": (Knowledge, "检索有来源的领域术语、知识文档或业务能力；返回原文证据。"),
-    "query_control": (Control, "取消已有条件用 REMOVE，target 为字段名，depth 包括全部深度限制；矿物字段用 mineral_area_pct:矿物名称。UNDO 恢复上次查询，RESET 清空条件，SELECT 选择一条记录。"),
+    "query_control": (Control, "取消已有条件用 REMOVE，target 为字段名，depth 包括全部深度限制；矿物字段可在冒号后附具体目标。UNDO 恢复上次查询，RESET 清空条件，SELECT 选择一条记录。"),
 }
 
 
@@ -129,7 +137,8 @@ def argument_schema():
             properties = {"field": {"const": name}, "op": {"enum": operators}}
             required = ["field", "op"]
             if name == "mineral_area_pct":
-                properties["target"] = {"type": ["string", "integer"]}
+                properties["target"] = {"anyOf": [{"type": "string", "minLength": 1, "maxLength": 128},
+                                                   {"type": "integer"}]}
                 required.append("target")
             number = {"type": "number"}
             if name == "mineral_area_pct":
@@ -221,18 +230,14 @@ class BusinessTools:
             raise UnsupportedQuery("请指定一个钻孔或关联岩心")
         if args.record is not None:
             return repository.get_borehole(self.session, self.record(args.record).borehole_id)
-        matches = [hole for hole in repository.list_boreholes(self.session)
-                   if args.borehole is not None and str(args.borehole).casefold() in
-                   {str(hole.borehole_id), hole.borehole_code.casefold(), hole.borehole_name.casefold()}]
-        if len(matches) != 1:
-            raise UnsupportedQuery("未找到唯一的钻孔，请使用实际孔号、孔名或岩心引用")
-        return matches[0]
+        entity = self.source.require_entity("borehole", args.borehole)
+        return repository.get_borehole(self.session, entity["id"])
 
-    def entities(self):
-        return {"boreholes": [{"id": b.borehole_id, "code": b.borehole_code, "name": b.borehole_name}
-                              for b in repository.list_boreholes(self.session)],
-                "minerals": [{"id": m.mineral_id, "name": m.mineral_name, "aliases": mineral_aliases(m)}
-                             for m in repository.list_minerals(self.session)]}
+    def lookup_entities(self, args):
+        result = self.source.lookup_entities(**args.model_dump())
+        if result["status"] == "invalid":
+            raise EntityError(result)
+        return result
 
     def matched_refs(self):
         # 早期会话只记录了截断后的引用，按保存的 IR 补齐完整集合。
@@ -308,7 +313,7 @@ class BusinessTools:
         analyses = [{"method": ANALYSIS_CAPABILITIES[Op(item["operator"])].meaning,
                      "eligible_count": item["eligible_count"], "basis": "相对排序，无固定阈值"}
                     for item in diagnostics["analyses"]]
-        evidence = {**diagnostics, "analyses": analyses, "returned_count": len(rows), "ranking_preview": compact_rows(rows, ranking=True)[:3],
+        evidence = {**diagnostics, "analyses": analyses, "returned_count": len(rows), "ranking_preview": compact_rows(rows[:3], ranking=True),
                 "conditions": state["ir"]["conditions"],
                 "scope": ir_preview(state["ir"])["candidate_scope"], "statistical_basis": AREA_BASIS,
                 "ranking": state["ir"]["sort"] or "按匹配分数降序；硬条件全部满足"}
@@ -339,8 +344,7 @@ class BusinessTools:
                 "record_count": len(records)}
 
     def capabilities(self, args):
-        return {**self.source.capabilities(), **self.entities(), "region_location_supported": False,
-                "tools": definitions()}
+        return {**self.source.capabilities(), "region_location_supported": False}
 
     def scoped_records(self, args):
         if args.references:
@@ -373,7 +377,7 @@ class BusinessTools:
                 holes.append({"borehole": rows[0].borehole_name, "records": len(rows), "tested": len(values),
                               "mean_pct": round(mean(values), 3) if values else None})
             holes.sort(key=lambda hole: -(hole["mean_pct"] if hole["mean_pct"] is not None else -1))
-            return {"mineral": args.mineral, "count": len(records), "by_borehole": holes,
+            return {"mineral": args.mineral, "count": len(records), "borehole_count": len(holes), "by_borehole": holes,
                     "basis": "按各孔有统计行的岩心主判面积占比算术平均，含零值，缺失不计，单位%"}
         groups, minerals = defaultdict(list), defaultdict(list)
         for r in records:
@@ -431,11 +435,13 @@ class BusinessTools:
             known = [v for v in mineral["values"] if v is not None]
             return max(known) - min(known) if len(known) > 1 else 0
         if args.mineral_targets:
-            targets = list(dict.fromkeys(self.source._mineral_id(target) for target in args.mineral_targets))
+            names = {}
+            for target in args.mineral_targets:
+                entity = self.source.require_entity("mineral", target)
+                names[entity["id"]] = entity["name"]
             by_id = {m["mineral_id"]: m for m in comparison["minerals"]}
-            names = {m.mineral_id: m.mineral_name for m in repository.list_minerals(self.session)}
-            minerals = [by_id.get(target, {"mineral_id": target, "name": names[target],
-                                           "values": [None] * len(records)}) for target in targets]
+            minerals = [by_id.get(target, {"mineral_id": target, "name": name,
+                                           "values": [None] * len(records)}) for target, name in names.items()]
         else:
             minerals = sorted(comparison["minerals"], key=spread, reverse=True)[:4]
         self.chart = {"labels": [m["name"] for m in minerals],
@@ -512,15 +518,25 @@ class BusinessTools:
 
     def call(self, name, raw):
         if name not in TOOLS:
-            return {"error": "未知或不允许的业务工具"}
+            return {"error": {"type": "invalid_tool", "parameter": "tool", "reason": "未知工具"}}
         try:
             args = TOOLS[name][0].model_validate(raw)
             return getattr(self, name)(args)
         except AnalysisUnavailable as exc:
             return {"unavailable": str(exc), "analysis": exc.summary}
+        except EntityError as exc:
+            result = exc.result
+            return {"error": {"type": result["status"], "parameter": result["entity_type"],
+                              "value": result["value"], "reason": result["reason"],
+                              "source_scope": result["source_scope"], "candidates": result["candidates"]}}
+        except ValidationError as exc:
+            errors = exc.errors(include_input=False, include_url=False, include_context=False)
+            first = errors[0]
+            return {"error": {"type": "invalid_parameter", "parameter": list(first["loc"]),
+                              "reason": first["msg"], "issues": errors[:3]}}
         except HTTPException as exc:
             if exc.status_code >= 500:
                 raise ModelUnavailable("业务分析服务暂时不可用") from exc
-            return {"error": str(exc.detail)}
-        except (ValidationError, UnsupportedQuery) as exc:
-            return {"error": str(exc)}
+            return {"error": {"type": "invalid_parameter", "parameter": name, "reason": str(exc.detail)}}
+        except UnsupportedQuery as exc:
+            return {"error": {"type": "invalid_parameter", "parameter": name, "reason": str(exc)}}

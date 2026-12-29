@@ -141,6 +141,9 @@ def validate(source, ir):
     for item in leaves(ir.conditions):
         if item.field == "mineral_area_pct":
             item.target = source._mineral_id(item.target)
+        elif item.field in ("borehole_code", "borehole_name") or (item.field == "borehole_id" and item.op == Op.EQ):
+            entity = source.require_entity("borehole", item.value)
+            item.value = entity[{"borehole_code": "code", "borehole_name": "name", "borehole_id": "id"}[item.field]]
         if item.op == Op.COMPOSITION and source.session.get(Analysis, source._parse_id(str(item.value))) is None:
             raise UnsupportedQuery("参考岩心不存在，请选择实际解译记录")
     for order in ir.sort:

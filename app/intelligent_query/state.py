@@ -3,7 +3,6 @@ from uuid import uuid4
 
 from sqlalchemy import func, select
 
-from app.data_management.repository import list_minerals
 from .executor import execute, leaves
 from .models import QuerySession, QueryTurn
 from .presentation import present
@@ -215,7 +214,7 @@ def process(session, row, query, operation=None, ir=None, target=None, visible_c
     title = response.pop("title", None)
     if row.title is None and not session.scalar(select(QueryTurn.turn_id).where(QueryTurn.session_id == row.session_id).limit(1)):
         row.title = (title.strip()[:80] if title and title.strip() else query.strip().replace("\n", " ")[:36])
-    response = present(response, {m.mineral_id: m.mineral_name for m in list_minerals(session)})
+    response = present(response, session)
     row.current_state = state
     row.updated_at = func.now()
     turn_no = session.scalar(select(func.coalesce(func.max(QueryTurn.turn_no), 0)).where(

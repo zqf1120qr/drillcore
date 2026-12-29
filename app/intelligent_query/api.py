@@ -10,7 +10,6 @@ from sqlalchemy import select, func
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.data_management.database import SessionLocal
-from app.data_management.repository import list_minerals
 from . import config
 from .llm import ModelOutputError, ModelUnavailable
 from .models import DataSource, QuerySession, QueryTurn, SemanticIndex
@@ -45,10 +44,9 @@ class RenameRequest(BaseModel):
 
 def history_payload(session, session_id):
     turns = session.scalars(select(QueryTurn).where(QueryTurn.session_id == session_id).order_by(QueryTurn.turn_no)).all()
-    names = {mineral.mineral_id: mineral.mineral_name for mineral in list_minerals(session)}
     payload = []
     for turn in turns:
-        response = present(json.loads(turn.response), names) if turn.response else None
+        response = present(json.loads(turn.response), session) if turn.response else None
         if response is not None:
             response["turn_id"] = turn.turn_id
         payload.append({"turn_id": turn.turn_id, "user_input": turn.user_input, "response": response})

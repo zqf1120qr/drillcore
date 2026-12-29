@@ -4,7 +4,7 @@ from enum import StrEnum
 import math
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 
 class Operator(StrEnum):
@@ -31,6 +31,7 @@ class Operator(StrEnum):
 
 MAX_CANDIDATES = 10_000
 CandidateScope = Literal["all"] | Annotated[list[str], Field(max_length=MAX_CANDIDATES)]
+EntityValue = Annotated[str, Field(min_length=1, max_length=128)] | StrictInt
 COLLECTIVE_OPERATORS = (Operator.OUTLIER, Operator.RARE, Operator.DIVERSITY, Operator.ADJACENT, Operator.TYPICAL)
 VALUELESS = (Operator.HIGH, Operator.LOW, *COLLECTIVE_OPERATORS)
 INTERVAL = (Operator.OVERLAPS, Operator.WITHIN, Operator.RANGE)
@@ -43,7 +44,7 @@ class Contract(BaseModel):
 
 class Condition(Contract):
     field: str = Field(min_length=1, max_length=80)
-    target: str | int | None = None
+    target: EntityValue | None = None
     op: Operator
     value: Any = None
     kind: Literal["hard", "soft"] = "hard"
@@ -108,7 +109,7 @@ class ConditionGroup(Contract):
 class Sort(Contract):
     field: str = Field(min_length=1)
     order: Literal["asc", "desc"] = "asc"
-    target: str | int | None = None
+    target: EntityValue | None = None
 
 
 class QueryIR(Contract):

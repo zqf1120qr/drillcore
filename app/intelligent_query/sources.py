@@ -4,7 +4,7 @@ from dataclasses import asdict
 from decimal import Decimal
 from typing import Protocol, Iterable
 
-from sqlalchemy import and_, case, false, func, not_, or_, select, text, true
+from sqlalchemy import and_, any_, case, false, func, not_, or_, select, text, true
 from sqlalchemy.orm import Session
 
 from app.data_management import repository
@@ -15,6 +15,16 @@ from .schemas import Condition, ConditionGroup, Operator as Op, QueryIR, RecordC
 
 class UnsupportedQuery(ValueError):
     pass
+
+
+class EntityError(UnsupportedQuery):
+    def __init__(self, result):
+        self.result = result
+        super().__init__(result["reason"])
+
+
+ALIAS_SEPARATOR = r"[,，;；、\n]"
+MAX_ENTITY_RESULTS = 20
 
 
 def aggregate_minerals(rows):
@@ -50,11 +60,13 @@ def aggregate_minerals(rows):
 def mineral_aliases(mineral):
     aliases = [mineral.english_name]
     if mineral.synonyms:
-        aliases.extend(re.split(r"[,，;；、\n]", mineral.synonyms))
+        aliases.extend(re.split(ALIAS_SEPARATOR, mineral.synonyms))
     return list(dict.fromkeys(alias.strip() for alias in aliases if alias.strip()))
 
 
 class SourceAdapter(Protocol):
+    def lookup_entities(self, entity_type, query, source_scope="local", limit=10) -> dict: ...
+    def resolve_entity(self, entity_type, value, source_scope="local") -> dict: ...
     def capabilities(self) -> dict: ...
     def get_schema(self) -> dict: ...
     def search(self, ir: QueryIR) -> list[StandardRecord]: ...
@@ -75,12 +87,13 @@ class LocalSource:
 
     def __init__(self, session: Session):
         self.session = session
+        self._resolved = {}
 
     def get_schema(self):
         return {name: asdict(field) for name, field in FIELDS.items()}
 
     def capabilities(self):
-        return {"entity_types": ["analysis"], "fields": self.get_schema(),
+        return {"entity_types": ["analysis"], "lookup_types": ["mineral", "borehole"], "fields": self.get_schema(),
                 "logic": ["AND", "OR", "NOT"], "sort": [*self.columns, "mineral_area_pct", "mineral_count", "score"],
                 "analysis_capabilities": {operator.value: asdict(capability)
                                           for operator, capability in ANALYSIS_CAPABILITIES.items()}}
@@ -92,18 +105,80 @@ class LocalSource:
         except Exception as exc:
             return {"source_id": self.source_id, "available": False, "error": type(exc).__name__}
 
+    def lookup_entities(self, entity_type, query, source_scope="local", limit=10):
+        return self._entities(entity_type, query, source_scope, limit, exact=False)
+
+    def resolve_entity(self, entity_type, value, source_scope="local"):
+        result = self._entities(entity_type, value, source_scope, 10, exact=True)
+        if result["status"] == "not_found" and isinstance(value, str):
+            result["candidates"] = self.lookup_entities(entity_type, value, source_scope)["candidates"]
+        return result
+
+    def _entities(self, entity_type, value, source_scope, limit, exact):
+        result = {"entity_type": entity_type, "source_id": self.source_id, "source_scope": source_scope,
+                  "value": value, "id": None, "name": None, "candidates": []}
+        if (entity_type not in ("mineral", "borehole") or type(value) not in (int, str)
+                or not isinstance(source_scope, str) or not source_scope.strip()
+                or len(source_scope) > 128 or "\x00" in source_scope
+                or type(limit) is not int or not 1 <= limit <= MAX_ENTITY_RESULTS
+                or (entity_type == "mineral" and source_scope != self.source_id)):
+            return {**result, "status": "invalid", "reason": "实体类型、值、来源或候选数量无效"}
+        key = str(value).strip()
+        if not key or len(key) > 128 or "\x00" in key or (type(value) is int and not 0 < value <= 2147483647):
+            return {**result, "status": "invalid", "reason": "实体名称或编号无效"}
+        if entity_type == "mineral":
+            identifier, name = Mineral.mineral_id, Mineral.mineral_name
+            labels = [name, Mineral.english_name]
+            stmt = select(identifier.label("id"), name.label("name"), Mineral.english_name)
+        else:
+            identifier, name = Borehole.borehole_id, Borehole.borehole_name
+            labels = [name, Borehole.borehole_code, Borehole.external_borehole_id]
+            stmt = select(identifier.label("id"), name.label("name"), Borehole.borehole_code.label("code"),
+                          Borehole.source_scope)
+            if source_scope != self.source_id:
+                stmt = stmt.where(Borehole.source_scope == source_scope)
+        number = int(key) if key.isdecimal() and int(key) <= 2147483647 else None
+        by_id = identifier == number if number is not None else false()
+        if type(value) is int:
+            stmt = stmt.where(by_id)
+        else:
+            normalized = [func.lower(func.btrim(label)) for label in labels]
+            term = key.lower()
+            matches = [by_id, *(label == key for label in labels), *(label == term for label in normalized)]
+            if entity_type == "mineral":
+                aliases = func.lower(func.btrim(Mineral.synonyms))
+                matches.append(term == any_(func.regexp_split_to_array(aliases, r"\s*" + ALIAS_SEPARATOR + r"\s*")))
+                normalized.append(aliases)
+            full = or_(*matches)
+            if exact:
+                stmt = stmt.where(full)
+            else:
+                prefix = or_(*(label.startswith(term, autoescape=True) for label in normalized))
+                partial = or_(*(label.contains(term, autoescape=True) for label in normalized))
+                stmt = stmt.where(or_(full, partial)).order_by(case((full, 0), (prefix, 1), else_=2))
+        rows = self.session.execute(stmt.order_by(identifier).limit(limit + 1)).mappings().all()
+        result["candidates"] = [dict(row) for row in rows[:limit]]
+        result["truncated"] = len(rows) > limit
+        if not rows:
+            return {**result, "status": "not_found", "reason": "未找到匹配实体"}
+        if not exact:
+            return {**result, "status": "candidates"}
+        if len(rows) > 1:
+            return {**result, "status": "ambiguous", "reason": "存在多个匹配实体，请确认编号或来源"}
+        return {**result, **rows[0], "status": "unique"}
+
+    def require_entity(self, entity_type, value):
+        key = (entity_type, value)
+        if key not in self._resolved:
+            result = self.resolve_entity(entity_type, value)
+            if result["status"] != "unique":
+                raise EntityError(result)
+            self._resolved[key] = result
+            self._resolved[entity_type, result["id"]] = result
+        return self._resolved[key]
+
     def _mineral_id(self, target):
-        if isinstance(target, str) and target.isdecimal():
-            target = int(target)
-        matches = [
-            mineral.mineral_id for mineral in repository.list_minerals(self.session)
-            if (target == mineral.mineral_id or isinstance(target, str)
-                and target.casefold() in [name.casefold() for name in
-                                         [mineral.mineral_name, *mineral_aliases(mineral)]])
-        ]
-        if len(matches) != 1:
-            raise UnsupportedQuery(f"目标矿物无法唯一识别：{target}")
-        return matches[0]
+        return self.require_entity("mineral", target)["id"]
 
     def _column(self, field, target):
         if field == "mineral_count" and target is None:

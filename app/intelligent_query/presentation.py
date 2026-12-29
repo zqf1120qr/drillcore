@@ -1,14 +1,25 @@
 from copy import deepcopy
+from sqlalchemy import or_, select
+from app.data_management.models import Mineral
 from .sources import aggregate_minerals
 
 
-def present(response, mineral_names):
+def present(response, session):
     """展示维度按矿物实体组织；查询匹配依据仍保留每个独立条件。"""
     result = deepcopy(response)
     columns = {}
     analysis_columns = {}
-    ids_by_name = {name: key for key, name in mineral_names.items()}
     saved_names = {column["id"]: column["name"] for column in result.get("mineral_columns", [])}
+    targets = {match.get("target") for row in result.get("results", []) for match in row.get("matches", [])
+               if match["field"] == "mineral_area_pct"}
+    ids = [value for value in targets if type(value) is int and value not in saved_names]
+    names = [value for value in targets if isinstance(value, str)]
+    mineral_names = dict(saved_names)
+    if ids or names:
+        query = select(Mineral.mineral_id, Mineral.mineral_name).where(
+            or_(Mineral.mineral_id.in_(ids), Mineral.mineral_name.in_(names)))
+        mineral_names.update(session.execute(query).all())
+    ids_by_name = {name: key for key, name in mineral_names.items()}
     fields = set()
     show_composition = False
     seen = set()
